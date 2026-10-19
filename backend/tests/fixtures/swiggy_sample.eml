@@ -1,0 +1,23 @@
+From: Swiggy Orders <orders@swiggy.in>
+To: customer@example.com
+Subject: Order Delivered! Here's your invoice for order #1892837419
+Date: Fri, 17 Oct 2026 13:45:00 +0530
+Message-ID: <swiggy-msg-1892837419@swiggy.in>
+Authentication-Results: mx.google.com; dkim=pass header.i=@swiggy.in; spf=pass
+Content-Type: text/html; charset=UTF-8
+
+<!DOCTYPE html>
+<html>
+<body>
+  <h2>Order Delivered!</h2>
+  <p>Thank you for ordering on Swiggy.</p>
+  <p>Order ID: 1892837419</p>
+  <table>
+    <tr><td>Paneer Butter Masala x 1</td><td>₹280.00</td></tr>
+    <tr><td>Butter Naan x 2</td><td>₹90.00</td></tr>
+    <tr><td>Delivery Fee</td><td>₹35.00</td></tr>
+    <tr><td><strong>Grand Total</strong></td><td><strong>₹405.00</strong></td></tr>
+  </table>
+  <p>Paid via UPI (Google Pay)</p>
+</body>
+</html>

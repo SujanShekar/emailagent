@@ -1,0 +1,29 @@
+From: Uber Receipts <receipts@uber.com>
+To: rider@example.com
+Subject: Your Friday morning trip with Uber [₹249.50]
+Date: Fri, 17 Oct 2026 09:30:00 +0530
+Message-ID: <uber-ride-983172839@uber.com>
+Authentication-Results: mx.google.com; dkim=pass header.i=@uber.com; spf=pass
+Content-Type: text/html; charset=UTF-8
+
+<!DOCTYPE html>
+<html>
+<body>
+  <h1>Thanks for riding, Rider</h1>
+  <p>We hope you enjoyed your ride this morning.</p>
+  <p>Trip ID: uber-trip-983172839</p>
+  <div>
+    <span>Trip fare</span>
+    <span>₹210.00</span>
+  </div>
+  <div>
+    <span>Tolls & Surcharges</span>
+    <span>₹39.50</span>
+  </div>
+  <div>
+    <strong>Total</strong>
+    <strong>₹249.50</strong>
+  </div>
+  <p>Paid with Uber Cash & UPI</p>
+</body>
+</html>

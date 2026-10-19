@@ -1,0 +1,82 @@
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, BackgroundTasks, HTTPException
+from pydantic import BaseModel
+
+from app.db.connection import get_db
+from app.parsing.pipeline import process_queued_candidate_emails
+
+router = APIRouter(prefix="/api/parse", tags=["parse"])
+
+
+class ParseStatsResponse(BaseModel):
+    pending_count: int
+    completed_count: int
+    total_candidates: int
+    transactions_count: int
+
+
+@router.get("/stats", response_model=ParseStatsResponse)
+async def get_parse_stats():
+    """Return summary statistics of candidate emails queue and extracted transactions."""
+    with get_db() as conn:
+        total = conn.execute("SELECT count(*) FROM candidate_emails;").fetchone()[0]
+        pending = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('PENDING', 'pending');").fetchone()[0]
+        completed = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('COMPLETED', 'completed', 'processed', 'ignored');").fetchone()[0]
+        tx_count = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
+
+    return ParseStatsResponse(
+        pending_count=pending,
+        completed_count=completed,
+        total_candidates=total,
+        transactions_count=tx_count,
+    )
+
+
+@router.post("/process")
+async def trigger_parsing_batch(background_tasks: BackgroundTasks, batch_size: int = 50):
+    """Trigger processing of queued candidate emails from PENDING to COMPLETED."""
+    background_tasks.add_task(process_queued_candidate_emails, batch_size=batch_size)
+    return {"message": f"Started processing batch of up to {batch_size} queued emails."}
+
+
+@router.get("/transactions")
+async def list_transactions(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+    """List parsed transactions from the database."""
+    with get_db() as conn:
+        total = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
+        rows = conn.execute(
+            """
+            SELECT t.id, t.amount, t.currency, t.direction, t.category,
+                   t.date, t.payment_method, t.reference_id, t.confidence,
+                   t.verified, m.normalized_name AS merchant_name
+            FROM transactions t
+            LEFT JOIN merchants m ON t.merchant_id = m.id
+            ORDER BY t.date DESC, t.created_at DESC
+            LIMIT ? OFFSET ?;
+            """,
+            (limit, offset),
+        ).fetchall()
+
+        items = [
+            {
+                "id": r["id"],
+                "merchant_name": r["merchant_name"] or "Unknown",
+                "amount": r["amount"],
+                "currency": r["currency"],
+                "direction": r["direction"],
+                "category": r["category"] or "General",
+                "date": r["date"],
+                "payment_method": r["payment_method"],
+                "reference_id": r["reference_id"],
+                "confidence": r["confidence"],
+                "verified": bool(r["verified"]),
+            }
+            for r in rows
+        ]
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": items,
+    }

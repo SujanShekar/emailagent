@@ -1,0 +1,22 @@
+From: Spotify <no-reply@spotify.com>
+To: subscriber@example.com
+Subject: Your Spotify receipt
+Date: Thu, 16 Oct 2026 18:00:00 +0530
+Message-ID: <spotify-sub-5582910@spotify.com>
+Authentication-Results: mx.google.com; dkim=pass header.i=@spotify.com; spf=pass
+Content-Type: text/html; charset=UTF-8
+
+<!DOCTYPE html>
+<html>
+<body>
+  <h2>Your Spotify Premium Receipt</h2>
+  <p>Order ID: spot-rec-5582910</p>
+  <p>Plan: Premium Individual (1 Month)</p>
+  <p>Billed to: Visa ending in 4242</p>
+  <div>
+    <span>Total:</span>
+    <span>₹119.00</span>
+  </div>
+  <p>Thank you for subscribing to Spotify Premium!</p>
+</body>
+</html>

@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS candidate_emails (
     message_id TEXT PRIMARY KEY,
     thread_id TEXT,
     internal_date TEXT,
-    status TEXT DEFAULT 'pending' CHECK (status IN ('pending', 'processed', 'ignored')),
+    status TEXT DEFAULT 'PENDING',
     snippet TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -104,6 +104,27 @@ def init_db() -> None:
     """Initialize database tables and default state if not already initialized."""
     with get_db() as conn:
         conn.executescript(CREATE_TABLES_SQL)
+
+        # Migrate candidate_emails schema if it still has old CHECK constraint
+        try:
+            conn.execute("INSERT OR REPLACE INTO candidate_emails (message_id, status) VALUES ('__temp_constraint_test__', 'COMPLETED');")
+            conn.execute("DELETE FROM candidate_emails WHERE message_id = '__temp_constraint_test__';")
+        except Exception:
+            logger.info("Migrating candidate_emails schema to support PENDING / COMPLETED statuses...")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS candidate_emails_new (
+                    message_id TEXT PRIMARY KEY,
+                    thread_id TEXT,
+                    internal_date TEXT,
+                    status TEXT DEFAULT 'PENDING',
+                    snippet TEXT,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            conn.execute("INSERT OR IGNORE INTO candidate_emails_new SELECT message_id, thread_id, internal_date, UPPER(status), snippet, created_at FROM candidate_emails;")
+            conn.execute("DROP TABLE candidate_emails;")
+            conn.execute("ALTER TABLE candidate_emails_new RENAME TO candidate_emails;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_candidate_emails_status ON candidate_emails(status);")
 
         # Seed initial single-row sync_state if empty
         row = conn.execute("SELECT id FROM sync_state WHERE id = 1;").fetchone()

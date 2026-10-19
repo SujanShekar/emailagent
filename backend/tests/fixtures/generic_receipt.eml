@@ -1,0 +1,19 @@
+From: ACT Fibernet Billing <billing@actcorp.in>
+To: customer@example.com
+Subject: Payment Receipt for Invoice INV-8829103
+Date: Wed, 15 Oct 2026 11:20:00 +0530
+Message-ID: <act-inv-8829103@actcorp.in>
+Authentication-Results: mx.google.com; dkim=pass header.i=@actcorp.in; spf=pass
+Content-Type: text/plain; charset=UTF-8
+
+Dear Customer,
+
+We have received your payment of INR 825.00 towards your ACT Fibernet broadband account.
+
+Transaction Details:
+Invoice Number: INV-8829103
+Transaction Ref: TXN99482716
+Total Amount Paid: INR 825.00
+Payment Status: Successful
+
+Thank you for choosing ACT Fibernet!

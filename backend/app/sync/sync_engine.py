@@ -110,7 +110,7 @@ class SyncEngine:
                             conn.execute(
                                 """
                                 INSERT OR IGNORE INTO candidate_emails (message_id, thread_id, status)
-                                VALUES (?, ?, 'pending');
+                                VALUES (?, ?, 'PENDING');
                                 """,
                                 (msg["id"], msg.get("threadId")),
                             )
@@ -217,7 +217,7 @@ class SyncEngine:
                                     conn.execute(
                                         """
                                         INSERT OR IGNORE INTO candidate_emails (message_id, thread_id, status)
-                                        VALUES (?, ?, 'pending');
+                                        VALUES (?, ?, 'PENDING');
                                         """,
                                         (msg["id"], msg.get("threadId")),
                                     )

@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes_auth import router as auth_router
 from app.api.routes_sync import router as sync_router
+from app.api.routes_parse import router as parse_router
 from app.config import settings
 from app.db.schema import init_db
 from app.sync.scheduler import start_sync_scheduler, stop_sync_scheduler
@@ -52,6 +53,7 @@ app.add_middleware(
 # Register routes
 app.include_router(auth_router)
 app.include_router(sync_router)
+app.include_router(parse_router)
 
 
 @app.get("/api/health")
