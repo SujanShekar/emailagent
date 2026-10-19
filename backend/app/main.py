@@ -1,9 +1,13 @@
+from contextlib import asynccontextmanager
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes_auth import router as auth_router
+from app.api.routes_sync import router as sync_router
 from app.config import settings
+from app.db.schema import init_db
+from app.sync.scheduler import start_sync_scheduler, stop_sync_scheduler
 
 # Configure logging
 logging.basicConfig(
@@ -13,10 +17,27 @@ logging.basicConfig(
 
 logger = logging.getLogger("payment_dashboard")
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: Initialize encrypted database and in-process scheduler
+    logger.info("Initializing encrypted SQLCipher database on startup...")
+    init_db()
+    logger.info("Starting in-process sync scheduler...")
+    start_sync_scheduler()
+
+    yield
+
+    # Shutdown: Stop scheduler cleanly
+    logger.info("Stopping sync scheduler on shutdown...")
+    stop_sync_scheduler()
+
+
 app = FastAPI(
     title="Payment Dashboard API",
     description="Local-first personal finance and payment email dashboard backend",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 # Strict CORS configuration for local dashboard access
@@ -30,6 +51,7 @@ app.add_middleware(
 
 # Register routes
 app.include_router(auth_router)
+app.include_router(sync_router)
 
 
 @app.get("/api/health")

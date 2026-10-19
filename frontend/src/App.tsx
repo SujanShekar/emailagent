@@ -12,6 +12,10 @@ import {
   ChevronDown,
   ChevronUp,
   Server,
+  Database,
+  Clock,
+  Inbox,
+  Layers,
 } from "lucide-react";
 
 interface AuthStatus {
@@ -26,6 +30,26 @@ interface CredentialsInfo {
   configured: boolean;
   source?: string;
   client_id_preview?: string;
+}
+
+interface SyncStatus {
+  authenticated: boolean;
+  activity: "idle" | "backfilling" | "polling" | "error";
+  progress_message: string;
+  backfill_status: "not_started" | "running" | "completed" | "failed";
+  history_id: string | null;
+  last_synced_at: string | null;
+  candidate_count: number;
+  processed_count: number;
+  last_error: string | null;
+  next_poll_at: string | null;
+}
+
+interface CandidateMessage {
+  message_id: string;
+  thread_id: string | null;
+  status: string;
+  created_at: string | null;
 }
 
 export default function App() {
@@ -44,12 +68,28 @@ export default function App() {
   const [credSaving, setCredSaving] = useState(false);
   const [credMsg, setCredMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({
+    authenticated: false,
+    activity: "idle",
+    progress_message: "Ready",
+    backfill_status: "not_started",
+    history_id: null,
+    last_synced_at: null,
+    candidate_count: 0,
+    processed_count: 0,
+    last_error: null,
+    next_poll_at: null,
+  });
+
+  const [candidates, setCandidates] = useState<CandidateMessage[]>([]);
   const [isStartingAuth, setIsStartingAuth] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
+  const [isTriggeringSync, setIsTriggeringSync] = useState(false);
 
-  const pollIntervalRef = useRef<number | null>(null);
+  const authPollRef = useRef<number | null>(null);
+  const syncPollRef = useRef<number | null>(null);
 
-  const fetchStatus = async () => {
+  const fetchAuthStatus = async () => {
     try {
       const res = await fetch("/api/auth/google/status");
       if (res.ok) {
@@ -73,30 +113,72 @@ export default function App() {
     }
   };
 
+  const fetchSyncStatus = async () => {
+    try {
+      const res = await fetch("/api/sync/status");
+      if (res.ok) {
+        const data: SyncStatus = await res.json();
+        setSyncStatus(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch sync status", err);
+    }
+  };
+
+  const fetchCandidates = async () => {
+    try {
+      const res = await fetch("/api/sync/candidates?limit=25");
+      if (res.ok) {
+        const data = await res.json();
+        setCandidates(data.items || []);
+      }
+    } catch (err) {
+      console.error("Failed to fetch candidate emails", err);
+    }
+  };
+
   useEffect(() => {
-    fetchStatus();
+    fetchAuthStatus();
     fetchCredentials();
+    fetchSyncStatus();
+    fetchCandidates();
   }, []);
 
-  // Poll status when auth is in progress
+  // Poll auth status when auth is in progress
   useEffect(() => {
     if (authStatus.status === "in_progress") {
-      pollIntervalRef.current = window.setInterval(async () => {
-        await fetchStatus();
+      authPollRef.current = window.setInterval(async () => {
+        await fetchAuthStatus();
+        await fetchSyncStatus();
       }, 1500);
     } else {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
+      if (authPollRef.current) {
+        clearInterval(authPollRef.current);
+        authPollRef.current = null;
       }
     }
-
     return () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-      }
+      if (authPollRef.current) clearInterval(authPollRef.current);
     };
   }, [authStatus.status]);
+
+  // Poll sync status and candidate list when authenticated
+  useEffect(() => {
+    if (authStatus.authenticated) {
+      syncPollRef.current = window.setInterval(async () => {
+        await fetchSyncStatus();
+        await fetchCandidates();
+      }, 2500);
+    } else {
+      if (syncPollRef.current) {
+        clearInterval(syncPollRef.current);
+        syncPollRef.current = null;
+      }
+    }
+    return () => {
+      if (syncPollRef.current) clearInterval(syncPollRef.current);
+    };
+  }, [authStatus.authenticated]);
 
   const handleStartAuth = async () => {
     setIsStartingAuth(true);
@@ -138,12 +220,38 @@ export default function App() {
         method: "POST",
       });
       if (res.ok) {
-        await fetchStatus();
+        await fetchAuthStatus();
+        await fetchSyncStatus();
+        setCandidates([]);
       }
     } catch (err) {
       console.error("Failed to disconnect", err);
     } finally {
       setIsDisconnecting(false);
+    }
+  };
+
+  const handleTriggerSync = async () => {
+    setIsTriggeringSync(true);
+    try {
+      await fetch("/api/sync/trigger", { method: "POST" });
+      await fetchSyncStatus();
+    } catch (err) {
+      console.error("Failed to trigger sync", err);
+    } finally {
+      setIsTriggeringSync(false);
+    }
+  };
+
+  const handleTriggerBackfill = async () => {
+    setIsTriggeringSync(true);
+    try {
+      await fetch("/api/sync/backfill", { method: "POST" });
+      await fetchSyncStatus();
+    } catch (err) {
+      console.error("Failed to trigger backfill", err);
+    } finally {
+      setIsTriggeringSync(false);
     }
   };
 
@@ -202,7 +310,11 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center space-x-4 text-xs">
+          <div className="flex items-center space-x-3 text-xs">
+            <div className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-800 text-gray-400">
+              <Database className="w-3.5 h-3.5 text-indigo-400" />
+              <span>SQLCipher Encrypted</span>
+            </div>
             <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-800 text-gray-400">
               <Server className="w-3.5 h-3.5 text-emerald-400" />
               <span>127.0.0.1:8000</span>
@@ -215,98 +327,223 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-4xl w-full mx-auto px-6 py-12 flex flex-col justify-center">
-        {/* Hero Tagline */}
-        <div className="text-center mb-10">
-          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white mb-3">
-            Local-First Payment Email Dashboard
-          </h1>
-          <p className="text-gray-400 max-w-xl mx-auto text-sm sm:text-base leading-relaxed">
-            Parse payment confirmations, receipts, and subscriptions right on your own machine.
-            Zero cloud servers. Encrypted local storage.
-          </p>
-        </div>
-
-        {/* Primary Connection Card */}
-        <div className="bg-[#111827] border border-gray-800 rounded-2xl p-8 shadow-2xl shadow-black/50 relative overflow-hidden">
-          {/* Subtle Accent Glow */}
-          <div className="absolute -top-24 -right-24 w-64 h-64 bg-purple-600/10 rounded-full blur-3xl pointer-events-none" />
-
-          {/* Connected State */}
-          {authStatus.authenticated ? (
-            <div className="space-y-6">
-              <div className="flex items-start justify-between">
-                <div className="flex items-center space-x-4">
-                  <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
-                    <CheckCircle2 className="w-6 h-6 text-emerald-400" />
-                  </div>
-                  <div>
-                    <div className="flex items-center space-x-2">
-                      <h2 className="text-xl font-bold text-white">Gmail Connected</h2>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                        Active
-                      </span>
-                    </div>
-                    <p className="text-sm text-gray-400 mt-0.5">
-                      {authStatus.email ? (
-                        <span>Authenticated as <strong className="text-gray-200">{authStatus.email}</strong></span>
-                      ) : (
-                        "OAuth 2.0 PKCE Authorization Established"
-                      )}
-                    </p>
-                  </div>
+      {/* Main Container */}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-10 flex flex-col justify-start space-y-8">
+        {/* Connected Sync Dashboard */}
+        {authStatus.authenticated ? (
+          <div className="space-y-6">
+            {/* Header Status Bar */}
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center space-x-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-400" />
                 </div>
+                <div>
+                  <div className="flex items-center space-x-2">
+                    <h2 className="text-xl font-bold text-white">Gmail Connected</h2>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      Live
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-gray-400 mt-0.5">
+                    {authStatus.email ? (
+                      <span>Authenticated as <strong className="text-gray-200">{authStatus.email}</strong></span>
+                    ) : (
+                      "OAuth 2.0 PKCE Session Active"
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center space-x-3">
+                <button
+                  onClick={handleTriggerSync}
+                  disabled={isTriggeringSync || syncStatus.activity !== "idle"}
+                  className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-md shadow-purple-600/20 transition flex items-center space-x-2 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.activity !== "idle" ? "animate-spin" : ""}`} />
+                  <span>{syncStatus.activity === "idle" ? "Sync Now" : "Syncing..."}</span>
+                </button>
+
+                <button
+                  onClick={handleTriggerBackfill}
+                  disabled={isTriggeringSync || syncStatus.activity !== "idle"}
+                  className="px-3.5 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium border border-gray-700/60 transition disabled:opacity-50"
+                  title="Re-run candidate pre-filter backfill"
+                >
+                  <span>Full Backfill</span>
+                </button>
 
                 <button
                   onClick={handleDisconnect}
                   disabled={isDisconnecting}
-                  className="px-4 py-2 rounded-xl bg-gray-800/80 hover:bg-red-950/40 hover:text-red-400 text-gray-300 border border-gray-700/60 hover:border-red-500/30 text-sm font-medium transition flex items-center space-x-2"
+                  className="px-3.5 py-2 rounded-xl bg-gray-800/80 hover:bg-red-950/40 hover:text-red-400 text-gray-400 border border-gray-700/60 hover:border-red-500/30 text-xs font-medium transition flex items-center space-x-1.5"
                 >
-                  {isDisconnecting ? (
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <LogOut className="w-4 h-4" />
-                  )}
+                  {isDisconnecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
                   <span>Disconnect</span>
                 </button>
               </div>
+            </div>
 
-              {/* Security & Sync Details Card */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-gray-800/80 text-xs">
-                <div className="bg-[#0b0f19] border border-gray-800/80 rounded-xl p-3.5">
-                  <span className="text-gray-500 block mb-1 uppercase tracking-wider font-semibold">Scope Granted</span>
-                  <span className="text-emerald-400 font-mono text-[11px] block truncate">
-                    gmail.readonly
-                  </span>
-                  <span className="text-gray-500 mt-1 block">Read-only (no send or delete)</span>
+            {/* Live Sync Progress Banner */}
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl relative overflow-hidden">
+              <div className="flex items-start justify-between mb-4">
+                <div className="flex items-center space-x-3">
+                  <div className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20">
+                    <Inbox className="w-5 h-5 text-purple-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Gmail Synchronization Engine</h3>
+                    <p className="text-xs text-gray-400">
+                      In-process scheduler (`APScheduler`) running 10-minute incremental syncs.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="bg-[#0b0f19] border border-gray-800/80 rounded-xl p-3.5">
-                  <span className="text-gray-500 block mb-1 uppercase tracking-wider font-semibold">Token Storage</span>
-                  <span className="text-purple-400 font-semibold flex items-center space-x-1">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>OS Keychain</span>
-                  </span>
-                  <span className="text-gray-500 mt-1 block">Encrypted in OS Credential Locker</span>
-                </div>
-
-                <div className="bg-[#0b0f19] border border-gray-800/80 rounded-xl p-3.5">
-                  <span className="text-gray-500 block mb-1 uppercase tracking-wider font-semibold">Loopback Port</span>
-                  <span className="text-gray-300 font-mono">127.0.0.1 (Dynamic)</span>
-                  <span className="text-gray-500 mt-1 block">Loopback redirect with PKCE</span>
+                {/* Status Badge */}
+                <div>
+                  {syncStatus.activity === "backfilling" && (
+                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 animate-pulse">
+                      <RefreshCw className="w-3 h-3 mr-1.5 animate-spin" />
+                      Backfilling Historical Emails...
+                    </span>
+                  )}
+                  {syncStatus.activity === "polling" && (
+                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30 animate-pulse">
+                      <RefreshCw className="w-3 h-3 mr-1.5 animate-spin" />
+                      Polling History Updates...
+                    </span>
+                  )}
+                  {syncStatus.activity === "idle" && syncStatus.backfill_status === "completed" && (
+                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      <CheckCircle2 className="w-3 h-3 mr-1.5" />
+                      Sync Up to Date
+                    </span>
+                  )}
+                  {syncStatus.activity === "idle" && syncStatus.backfill_status !== "completed" && (
+                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-gray-800 text-gray-400 border border-gray-700">
+                      Ready for Backfill
+                    </span>
+                  )}
+                  {syncStatus.activity === "error" && (
+                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-red-500/15 text-red-300 border border-red-500/30">
+                      <AlertCircle className="w-3 h-3 mr-1.5" />
+                      Sync Error
+                    </span>
+                  )}
                 </div>
               </div>
 
-              <div className="bg-emerald-950/20 border border-emerald-500/20 rounded-xl p-4 flex items-center space-x-3 text-sm text-emerald-300">
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0" />
-                <span>
-                  Phase 1 complete! The backend holds the secure refresh token in your OS Keychain. Ready for Phase 2 (Gmail backfill & incremental sync).
-                </span>
+              {/* Progress text */}
+              <div className="bg-[#0b0f19] border border-gray-800/90 rounded-xl p-3 text-xs text-gray-300 flex items-center justify-between">
+                <span className="font-mono text-purple-300">{syncStatus.progress_message}</span>
+                {syncStatus.last_error && (
+                  <span className="text-red-400 font-mono text-[11px] truncate max-w-md">{syncStatus.last_error}</span>
+                )}
+              </div>
+
+              {/* Key Metrics Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4 pt-4 border-t border-gray-800/80 text-xs">
+                <div className="bg-[#0b0f19] border border-gray-800 rounded-xl p-3.5">
+                  <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
+                    Candidate Emails
+                  </span>
+                  <div className="text-2xl font-black text-white font-mono">{syncStatus.candidate_count}</div>
+                  <span className="text-[11px] text-gray-400 mt-0.5 block">Pre-filtered payment messages</span>
+                </div>
+
+                <div className="bg-[#0b0f19] border border-gray-800 rounded-xl p-3.5">
+                  <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
+                    Sync Polling
+                  </span>
+                  <div className="text-sm font-bold text-gray-200 mt-1 flex items-center space-x-1.5">
+                    <Clock className="w-4 h-4 text-purple-400" />
+                    <span>Every 10 min</span>
+                  </div>
+                  <span className="text-[11px] text-gray-400 mt-1 block">In-process APScheduler</span>
+                </div>
+
+                <div className="bg-[#0b0f19] border border-gray-800 rounded-xl p-3.5">
+                  <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
+                    Last Synced At
+                  </span>
+                  <div className="text-xs font-mono text-emerald-400 mt-1 truncate">
+                    {syncStatus.last_synced_at ? new Date(syncStatus.last_synced_at).toLocaleTimeString() : "Pending"}
+                  </div>
+                  <span className="text-[11px] text-gray-400 mt-1 block">
+                    {syncStatus.last_synced_at ? new Date(syncStatus.last_synced_at).toLocaleDateString() : "Never"}
+                  </span>
+                </div>
+
+                <div className="bg-[#0b0f19] border border-gray-800 rounded-xl p-3.5">
+                  <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
+                    Encrypted DB
+                  </span>
+                  <div className="text-xs font-semibold text-indigo-400 mt-1 flex items-center space-x-1">
+                    <Database className="w-3.5 h-3.5" />
+                    <span>SQLCipher</span>
+                  </div>
+                  <span className="text-[11px] text-gray-400 mt-1 block">Key in OS Keychain</span>
+                </div>
               </div>
             </div>
-          ) : (
-            /* Disconnected State */
+
+            {/* Ingested Candidate Emails Feed */}
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center space-x-2">
+                  <Layers className="w-4 h-4 text-purple-400" />
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                    Discovered Candidate Payment Emails ({candidates.length})
+                  </h3>
+                </div>
+                <span className="text-xs text-gray-400">
+                  Ready for Phase 3 (Parser Pipeline & Field Extraction)
+                </span>
+              </div>
+
+              {candidates.length === 0 ? (
+                <div className="text-center py-10 border border-dashed border-gray-800 rounded-xl text-gray-500 text-xs">
+                  <p>No candidate emails ingested yet.</p>
+                  <p className="mt-1 text-gray-600">
+                    Click "Sync Now" or "Full Backfill" above to scan Gmail for receipts, invoices, and payment confirmations.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs text-gray-300">
+                    <thead className="bg-[#0b0f19] text-gray-400 uppercase text-[10px] tracking-wider border-b border-gray-800">
+                      <tr>
+                        <th className="px-4 py-2.5 font-semibold">Message ID</th>
+                        <th className="px-4 py-2.5 font-semibold">Thread ID</th>
+                        <th className="px-4 py-2.5 font-semibold">Parser Status</th>
+                        <th className="px-4 py-2.5 font-semibold">Discovered At</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-800/60 font-mono text-[11px]">
+                      {candidates.map((msg) => (
+                        <tr key={msg.message_id} className="hover:bg-gray-800/30 transition">
+                          <td className="px-4 py-2.5 text-purple-300">{msg.message_id}</td>
+                          <td className="px-4 py-2.5 text-gray-400">{msg.thread_id || "—"}</td>
+                          <td className="px-4 py-2.5">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] bg-purple-500/10 text-purple-400 border border-purple-500/20 uppercase font-sans font-semibold">
+                              {msg.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-gray-400 font-sans">
+                            {msg.created_at ? new Date(msg.created_at).toLocaleString() : "Just now"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Disconnected State */
+          <div className="bg-[#111827] border border-gray-800 rounded-2xl p-8 shadow-2xl shadow-black/50 relative overflow-hidden">
             <div className="space-y-6">
               <div className="flex items-start space-x-4">
                 <div className="w-12 h-12 rounded-2xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center flex-shrink-0">
@@ -315,11 +552,11 @@ export default function App() {
                 <div>
                   <h2 className="text-xl font-bold text-white">Connect your Gmail Account</h2>
                   <p className="text-sm text-gray-400 mt-1 leading-relaxed">
-                    Authenticate securely using Google's installed app flow with PKCE. We request strictly{" "}
+                    Authenticate securely using Google's installed app flow with PKCE on loopback (127.0.0.1). We request strictly{" "}
                     <code className="text-xs bg-gray-900 px-1.5 py-0.5 rounded text-purple-300 border border-gray-800">
                       gmail.readonly
                     </code>{" "}
-                    to scan payment emails. Your credentials stay exclusively on this computer.
+                    to scan payment emails. Refresh tokens are secured in the OS Keychain and all data is written to an encrypted SQLCipher database.
                   </p>
                 </div>
               </div>
@@ -471,28 +708,28 @@ export default function App() {
                 )}
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Architectural Principles Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mt-10">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div className="bg-[#111827]/70 border border-gray-800/80 rounded-xl p-5">
             <div className="w-8 h-8 rounded-lg bg-purple-500/10 flex items-center justify-center mb-3">
               <Server className="w-4 h-4 text-purple-400" />
             </div>
             <h3 className="text-sm font-semibold text-white mb-1">100% Localhost Only</h3>
             <p className="text-xs text-gray-400 leading-relaxed">
-              API binds strictly to 127.0.0.1. No external cloud servers or tracking. The only outbound connection is to Google.
+              API binds strictly to 127.0.0.1. No external cloud servers or telemetry. Outbound traffic goes strictly to Google endpoints.
             </p>
           </div>
 
           <div className="bg-[#111827]/70 border border-gray-800/80 rounded-xl p-5">
             <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center mb-3">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <Database className="w-4 h-4 text-emerald-400" />
             </div>
-            <h3 className="text-sm font-semibold text-white mb-1">Read-Only Scope</h3>
+            <h3 className="text-sm font-semibold text-white mb-1">SQLCipher Encrypted DB</h3>
             <p className="text-xs text-gray-400 leading-relaxed">
-              Uses the least-privilege <code className="text-purple-300">gmail.readonly</code> scope. The app cannot send, modify, or delete any emails.
+              Full AES-256 database encryption at rest. The 256-bit database key is created and guarded by the OS Credential Manager.
             </p>
           </div>
 
@@ -500,9 +737,9 @@ export default function App() {
             <div className="w-8 h-8 rounded-lg bg-indigo-500/10 flex items-center justify-center mb-3">
               <Lock className="w-4 h-4 text-indigo-400" />
             </div>
-            <h3 className="text-sm font-semibold text-white mb-1">OS Keychain Protected</h3>
+            <h3 className="text-sm font-semibold text-white mb-1">Least Privilege Scope</h3>
             <p className="text-xs text-gray-400 leading-relaxed">
-              Refresh tokens are saved via Python's keyring library directly into Windows Credential Manager. Zero plain text tokens.
+              Requests strictly <code className="text-purple-300">gmail.readonly</code>. Raw email bodies are discarded after parsing; only extracted financial fields are kept.
             </p>
           </div>
         </div>
@@ -510,7 +747,7 @@ export default function App() {
 
       {/* Footer */}
       <footer className="border-t border-gray-800/80 py-6 text-center text-xs text-gray-500">
-        <p>Local-First Payment Email Dashboard &bull; Built per Architectural Constraints Specification</p>
+        <p>Local-First Payment Email Dashboard &bull; Phase 2: Encrypted Database & Sync Engine</p>
       </footer>
     </div>
   );

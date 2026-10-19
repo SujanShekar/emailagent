@@ -332,6 +332,17 @@ def _run_loopback_flow(
         auth_state.set_connected()
         logger.info("Successfully completed Google OAuth flow.")
 
+        # Automatically kick off initial backfill in the background
+        try:
+            from app.sync.sync_engine import sync_engine
+            backfill_loop = asyncio.new_event_loop()
+            threading.Thread(
+                target=lambda: (backfill_loop.run_until_complete(sync_engine.run_backfill()), backfill_loop.close()),
+                daemon=True,
+            ).start()
+        except Exception as e:
+            logger.warning(f"Could not automatically trigger backfill: {e}")
+
     except Exception as e:
         logger.exception("Error during OAuth callback flow")
         auth_state.set_error(f"Unexpected error during authentication: {str(e)}")
