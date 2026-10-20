@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from app.db.connection import get_db
 from app.parsing.pipeline import process_queued_candidate_emails
+from app.ml.classifier import train_model
 
 router = APIRouter(prefix="/api/parse", tags=["parse"])
 
@@ -17,13 +18,11 @@ class ParseStatsResponse(BaseModel):
 
 @router.get("/stats", response_model=ParseStatsResponse)
 async def get_parse_stats():
-    """Return summary statistics of candidate emails queue and extracted transactions."""
     with get_db() as conn:
         total = conn.execute("SELECT count(*) FROM candidate_emails;").fetchone()[0]
         pending = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('PENDING', 'pending');").fetchone()[0]
         completed = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('COMPLETED', 'completed', 'processed', 'ignored');").fetchone()[0]
         tx_count = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
-
     return ParseStatsResponse(
         pending_count=pending,
         completed_count=completed,
@@ -34,14 +33,12 @@ async def get_parse_stats():
 
 @router.post("/process")
 async def trigger_parsing_batch(background_tasks: BackgroundTasks, batch_size: int = 50):
-    """Trigger processing of queued candidate emails from PENDING to COMPLETED."""
     background_tasks.add_task(process_queued_candidate_emails, batch_size=batch_size)
     return {"message": f"Started processing batch of up to {batch_size} queued emails."}
 
 
 @router.get("/transactions")
 async def list_transactions(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
-    """List parsed transactions from the database."""
     with get_db() as conn:
         total = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
         rows = conn.execute(
@@ -56,7 +53,6 @@ async def list_transactions(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
             """,
             (limit, offset),
         ).fetchall()
-
         items = [
             {
                 "id": r["id"],
@@ -73,10 +69,26 @@ async def list_transactions(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
             }
             for r in rows
         ]
+    return {"total": total, "limit": limit, "offset": offset, "items": items}
 
-    return {
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-        "items": items,
-    }
+
+@router.patch("/transactions/{tx_id}/category")
+async def update_category(tx_id: str, payload: dict):
+    new_cat = payload.get("category")
+    if not new_cat:
+        raise HTTPException(status_code=400, detail="category required")
+    with get_db() as conn:
+        row = conn.execute("SELECT category FROM transactions WHERE id=?", (tx_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="transaction not found")
+        old = row["category"]
+        conn.execute("UPDATE transactions SET category=?, user_edited=1 WHERE id=?", (new_cat, tx_id))
+        conn.execute(
+            "INSERT INTO corrections (transaction_id, field, old_value, new_value) VALUES (?,?,?,?)",
+            (tx_id, "category", old, new_cat),
+        )
+    try:
+        train_model()
+    except Exception:
+        pass
+    return {"id": tx_id, "category": new_cat}

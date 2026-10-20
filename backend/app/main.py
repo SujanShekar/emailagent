@@ -1,16 +1,19 @@
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes_auth import router as auth_router
 from app.api.routes_sync import router as sync_router
 from app.api.routes_parse import router as parse_router
+from app.api.routes_intelligence import router as intelligence_router
+from app.api.routes_security import router as security_router
 from app.config import settings
 from app.db.schema import init_db
 from app.sync.scheduler import start_sync_scheduler, stop_sync_scheduler
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -19,17 +22,25 @@ logging.basicConfig(
 logger = logging.getLogger("payment_dashboard")
 
 
+class HostOriginMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        allowed_hosts = {"127.0.0.1", "localhost", f"127.0.0.1:{settings.PORT}", f"localhost:{settings.PORT}"}
+        if host and host not in allowed_hosts:
+            return JSONResponse(status_code=403, content={"detail": "Invalid Host header"})
+        if origin is not None and origin not in settings.CORS_ORIGINS:
+            return JSONResponse(status_code=403, content={"detail": "Invalid Origin header"})
+        return await call_next(request)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Initialize encrypted database and in-process scheduler
     logger.info("Initializing encrypted SQLCipher database on startup...")
     init_db()
     logger.info("Starting in-process sync scheduler...")
     start_sync_scheduler()
-
     yield
-
-    # Shutdown: Stop scheduler cleanly
     logger.info("Stopping sync scheduler on shutdown...")
     stop_sync_scheduler()
 
@@ -41,7 +52,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Strict CORS configuration for local dashboard access
+app.add_middleware(HostOriginMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -50,10 +61,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Register routes
 app.include_router(auth_router)
 app.include_router(sync_router)
 app.include_router(parse_router)
+app.include_router(intelligence_router)
+app.include_router(security_router)
 
 
 @app.get("/api/health")
@@ -67,8 +79,6 @@ async def health_check():
 
 if __name__ == "__main__":
     import uvicorn
-
-    # Strict binding to 127.0.0.1 (never 0.0.0.0) per architectural constraints
     uvicorn.run(
         "app.main:app",
         host=settings.HOST,
