@@ -41,25 +41,69 @@ A privacy-first, local-only dashboard that extracts payment details, receipts, a
 
 ## Quickstart
 
+### Prerequisites
+- **Linux (Debian/Ubuntu/Pop!_OS):**
+  ```bash
+  sudo apt update && sudo apt install -y python3-venv python3-pip libsqlcipher-dev build-essential libsecret-1-dev nodejs npm
+  ```
+- **macOS:**
+  ```bash
+  brew install sqlcipher node
+  ```
+- **Windows:** Python 3.11+ and Node.js 18+.
+
+---
+
 ### 1. Start the Backend
 
-From the workspace root:
+From the workspace root (`emailagent/`):
 
+#### On Linux / macOS:
+```bash
+cd backend
+
+# Create virtual environment (first time only)
+python3 -m venv .venv
+source .venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Start FastAPI server
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+#### On Windows (PowerShell):
 ```powershell
 cd backend
-.venv\Scripts\uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
+
+The backend API will start at:
+- **API Base:** `http://127.0.0.1:8000`
+- **Health Check:** `http://127.0.0.1:8000/api/health`
+- **Interactive Swagger Docs:** `http://127.0.0.1:8000/docs`
+
+---
 
 ### 2. Start the Frontend
 
-In a separate terminal:
+In a separate terminal, navigate to the frontend directory:
 
-```powershell
+```bash
 cd frontend
+
+# Install Node dependencies (first time only)
+npm install
+
+# Start Vite dev server
 npm run dev
 ```
 
-Visit [http://localhost:5173](http://localhost:5173) in your browser.
+Visit **[http://localhost:5173](http://localhost:5173)** in your browser. (All `/api` requests are automatically proxied to the backend on `127.0.0.1:8000`).
 
 ---
 

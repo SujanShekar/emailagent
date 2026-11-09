@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 from fastapi import FastAPI, Request
@@ -10,6 +11,7 @@ from app.api.routes_sync import router as sync_router
 from app.api.routes_parse import router as parse_router
 from app.api.routes_intelligence import router as intelligence_router
 from app.api.routes_security import router as security_router
+from app.auth.oauth import set_main_loop
 from app.config import settings
 from app.db.schema import init_db
 from app.sync.scheduler import start_sync_scheduler, stop_sync_scheduler
@@ -24,6 +26,10 @@ logger = logging.getLogger("payment_dashboard")
 
 class HostOriginMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        # Allow preflight OPTIONS requests to proceed to CORS middleware
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         host = request.headers.get("host", "")
         origin = request.headers.get("origin")
         allowed_hosts = {"127.0.0.1", "localhost", f"127.0.0.1:{settings.PORT}", f"localhost:{settings.PORT}"}
@@ -31,11 +37,25 @@ class HostOriginMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=403, content={"detail": "Invalid Host header"})
         if origin is not None and origin not in settings.CORS_ORIGINS:
             return JSONResponse(status_code=403, content={"detail": "Invalid Origin header"})
+
+        # Protect against Cross-Site Request Forgery / Drive-by Localhost attacks
+        # Any caller accessing internal /api endpoints (excluding docs and health) must present X-Requested-With
+        path = request.url.path
+        if path.startswith("/api") and path not in ("/api/health", "/api/auth/google/callback"):
+            client_header = request.headers.get("X-Requested-With")
+            if client_header != "EmailAgent":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Forbidden: Missing or invalid X-Requested-With header"},
+                )
+
         return await call_next(request)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Register the main running asyncio loop for thread-safe scheduling
+    set_main_loop(asyncio.get_running_loop())
     logger.info("Initializing encrypted SQLCipher database on startup...")
     init_db()
     logger.info("Starting in-process sync scheduler...")

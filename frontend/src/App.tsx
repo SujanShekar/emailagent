@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import { apiFetch } from "./api";
 import {
   ShieldCheck,
   Mail,
@@ -121,7 +122,7 @@ export default function App() {
 
   const fetchAuthStatus = async () => {
     try {
-      const res = await fetch("/api/auth/google/status");
+      const res = await apiFetch("/api/auth/google/status");
       if (res.ok) {
         const data: AuthStatus = await res.json();
         setAuthStatus(data);
@@ -133,7 +134,7 @@ export default function App() {
 
   const fetchCredentials = async () => {
     try {
-      const res = await fetch("/api/auth/credentials");
+      const res = await apiFetch("/api/auth/credentials");
       if (res.ok) {
         const data: CredentialsInfo = await res.json();
         setCredentials(data);
@@ -145,7 +146,7 @@ export default function App() {
 
   const fetchSyncStatus = async () => {
     try {
-      const res = await fetch("/api/sync/status");
+      const res = await apiFetch("/api/sync/status");
       if (res.ok) {
         const data: SyncStatus = await res.json();
         setSyncStatus(data);
@@ -157,7 +158,7 @@ export default function App() {
 
   const fetchParseStats = async () => {
     try {
-      const res = await fetch("/api/parse/stats");
+      const res = await apiFetch("/api/parse/stats");
       if (res.ok) {
         const data: ParseStats = await res.json();
         setParseStats(data);
@@ -169,7 +170,7 @@ export default function App() {
 
   const fetchCandidates = async () => {
     try {
-      const res = await fetch("/api/sync/candidates?limit=25");
+      const res = await apiFetch("/api/sync/candidates?limit=25");
       if (res.ok) {
         const data = await res.json();
         setCandidates(data.items || []);
@@ -181,7 +182,7 @@ export default function App() {
 
   const fetchTransactions = async () => {
     try {
-      const res = await fetch("/api/parse/transactions?limit=25");
+      const res = await apiFetch("/api/parse/transactions?limit=25");
       if (res.ok) {
         const data = await res.json();
         setTransactions(data.items || []);
@@ -242,7 +243,7 @@ export default function App() {
     setIsStartingAuth(true);
     setCredMsg(null);
     try {
-      const res = await fetch("/api/auth/google/start", { method: "POST" });
+      const res = await apiFetch("/api/auth/google/start", { method: "POST" });
       const data = await res.json();
 
       if (!res.ok) throw new Error(data.detail || "Failed to start Google OAuth flow");
@@ -270,7 +271,7 @@ export default function App() {
     }
     setIsDisconnecting(true);
     try {
-      const res = await fetch("/api/auth/google/disconnect", { method: "POST" });
+      const res = await apiFetch("/api/auth/google/disconnect", { method: "POST" });
       if (res.ok) {
         await fetchAuthStatus();
         await fetchSyncStatus();
@@ -287,7 +288,7 @@ export default function App() {
   const handleTriggerSync = async () => {
     setIsTriggeringSync(true);
     try {
-      await fetch("/api/sync/trigger", { method: "POST" });
+      await apiFetch("/api/sync/trigger", { method: "POST" });
       await fetchSyncStatus();
     } catch (err) {
       console.error("Failed to trigger sync", err);
@@ -299,7 +300,7 @@ export default function App() {
   const handleTriggerBackfill = async () => {
     setIsTriggeringSync(true);
     try {
-      await fetch("/api/sync/backfill", { method: "POST" });
+      await apiFetch("/api/sync/backfill", { method: "POST" });
       await fetchSyncStatus();
     } catch (err) {
       console.error("Failed to trigger backfill", err);
@@ -311,7 +312,7 @@ export default function App() {
   const handleProcessQueue = async () => {
     setIsProcessingQueue(true);
     try {
-      await fetch("/api/parse/process?batch_size=50", { method: "POST" });
+      await apiFetch("/api/parse/process?batch_size=50", { method: "POST" });
       await fetchParseStats();
       await fetchCandidates();
       await fetchTransactions();
@@ -332,7 +333,7 @@ export default function App() {
     setCredSaving(true);
     setCredMsg(null);
     try {
-      const res = await fetch("/api/auth/credentials", {
+      const res = await apiFetch("/api/auth/credentials", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

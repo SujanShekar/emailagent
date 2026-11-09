@@ -11,11 +11,11 @@ from app.sync.gmail_client import GmailAuthRequiredError, GmailClient
 
 logger = logging.getLogger(__name__)
 
-# Query pre-filter per Section 4 Stage A of architecture plan
+# Query pre-filter per Section 4 Stage A with noise exclusions
 DEFAULT_PAYMENT_CANDIDATE_QUERY = (
-    "category:updates OR category:purchases OR "
-    'subject:(receipt OR invoice OR "payment" OR debited OR credited OR '
-    '"transaction alert" OR "order confirmation" OR subscription OR bill)'
+    '(category:purchases OR subject:(receipt OR invoice OR "payment" OR debited OR credited OR '
+    '"transaction alert" OR "order confirmation" OR subscription OR bill)) '
+    '-category:promotions -subject:"password reset" -subject:"security alert" -subject:"verify your email"'
 )
 
 

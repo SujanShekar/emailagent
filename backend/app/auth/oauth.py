@@ -55,7 +55,13 @@ class InMemoryTokenStore:
         self.scope = None
 
 
-token_store = InMemoryTokenStore()
+# Global reference to main asyncio loop to safely schedule coroutines from threads
+main_app_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def set_main_loop(loop: asyncio.AbstractEventLoop):
+    global main_app_loop
+    main_app_loop = loop
 
 
 class AuthState:
@@ -332,14 +338,17 @@ def _run_loopback_flow(
         auth_state.set_connected()
         logger.info("Successfully completed Google OAuth flow.")
 
-        # Automatically kick off initial backfill in the background
+        # Automatically kick off initial backfill safely on the main event loop
         try:
             from app.sync.sync_engine import sync_engine
-            backfill_loop = asyncio.new_event_loop()
-            threading.Thread(
-                target=lambda: (backfill_loop.run_until_complete(sync_engine.run_backfill()), backfill_loop.close()),
-                daemon=True,
-            ).start()
+            if main_app_loop and main_app_loop.is_running():
+                asyncio.run_coroutine_threadsafe(sync_engine.run_backfill(), main_app_loop)
+            else:
+                backfill_loop = asyncio.new_event_loop()
+                threading.Thread(
+                    target=lambda: (backfill_loop.run_until_complete(sync_engine.run_backfill()), backfill_loop.close()),
+                    daemon=True,
+                ).start()
         except Exception as e:
             logger.warning(f"Could not automatically trigger backfill: {e}")
 
