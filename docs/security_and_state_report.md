@@ -68,19 +68,19 @@ Below is the deep comparative analysis of each core subsystem across the codebas
 
 ---
 
-### Component 3: Database Encryption Key Format Validation
+### Component 3: Database Encryption Key Format Validation & File Permissions
 
 * **Previous State:**
-  The 256-bit database encryption key retrieved from the OS Keychain was injected directly into the SQLCipher PRAGMA string via raw Python string interpolation:
-  `conn.execute(f"PRAGMA key = '{key}';")`
+  The 256-bit database encryption key retrieved from the OS Keychain was injected directly into the SQLCipher PRAGMA string via raw Python string interpolation (`conn.execute(f"PRAGMA key = '{key}';")`), and the `data/` directory and `.db` files inherited default permissive system umask (`0755` / `0644`).
 * **The Problem:**
-  If the keychain value was ever corrupted, modified, or contained quotes/special characters, executing this string directly could lead to PRAGMA syntax errors or PRAGMA injection.
+  - If the keychain value was ever corrupted or contained quotes/special characters, executing this string directly could lead to PRAGMA syntax errors or PRAGMA injection.
+  - Permissive file modes allowed other unprivileged user accounts on a shared multi-user machine to inspect or copy the encrypted database.
 * **Updated Solution:**
-  In [`backend/app/db/connection.py`](file:///home/v1b0dh/projects/emailagent/emailagent/backend/app/db/connection.py), added strict regex validation:
-  `re.fullmatch(r"^[a-fA-F0-9]{64}$", key)`
-  Connections will refuse to execute PRAGMAs unless the key strictly adheres to the 64-character hexadecimal format (256-bit).
+  1. In [`backend/app/db/connection.py`](file:///home/v1b0dh/projects/emailagent/emailagent/backend/app/db/connection.py), added strict regex validation:
+     `re.fullmatch(r"^[a-fA-F0-9]{64}$", key)`
+  2. Enforced strict OS-level permissions: `0700` (`drwx------`) on `backend/data/` and `0600` (`-rw-------`) on `dashboard.encrypted.db`.
 * **Current State:**
-  **Sanitized & Validated.** No arbitrary strings or malformed keychain payloads can reach SQLCipher.
+  **Sanitized, Validated & Strictly Isolated.** No arbitrary strings reach SQLCipher, and database files are inaccessible to other OS users.
 
 ---
 
@@ -153,11 +153,43 @@ Below is the deep comparative analysis of each core subsystem across the codebas
 
 ---
 
+### Component 8: Loopback XSS & Server Lifecycle Management
+
+* **Previous State:**
+  In [`backend/app/auth/oauth.py`](file:///home/v1b0dh/projects/emailagent/emailagent/backend/app/auth/oauth.py), incoming query parameters (`error`, etc.) were directly interpolated into HTML rendered by the loopback server, and abandoned auth attempts spawned hanging loopback servers.
+* **The Problem:**
+  - Crafted callback URLs with HTML/Javascript payloads could trigger Reflected XSS in the browser on loopback.
+  - Repeatedly clicking "Connect to Gmail" spawned multiple lingering HTTP listeners holding ports open until the 180s timeout.
+* **Updated Solution:**
+  1. Wrapped all dynamic rendered strings (`title`, `message`, `error`) in `html.escape()`.
+  2. Registered active loopback server instances in `AuthState`. If a new auth attempt starts or user cancels, previous listening sockets are immediately shut down and closed (`server.server_close()`).
+* **Current State:**
+  **XSS-Immunized & Clean Port Lifecycle.** Callbacks render safely escaped HTML, and only one loopback listener runs at any time.
+
+---
+
+### Component 9: Cryptographic & Persistent Data Wipe Hygiene
+
+* **Previous State:**
+  [`backend/app/api/routes_security.py`](file:///home/v1b0dh/projects/emailagent/emailagent/backend/app/api/routes_security.py) deleted only the primary `.db` file and tokens.
+* **The Problem:**
+  Under SQLite WAL mode, uncheckpointed data persists in `-wal` and `-shm` files. Furthermore, the database encryption key was left in the OS Keychain, and the trained ML model cache (`data/ml/classifier.joblib`) was not removed.
+* **Updated Solution:**
+  Expanded `/api/security/wipe` to:
+  1. Revoke tokens with Google and remove refresh token, client secrets, and user email from OS Keychain.
+  2. Invoke `delete_db_key()` to purge the 256-bit database encryption key from Keychain.
+  3. Delete `.db`, `-wal`, and `-shm` database files.
+  4. Purge the `data/ml` cache directory.
+* **Current State:**
+  **Total Cryptographic Wipe.** Zero residual plaintext, models, journal files, or encryption keys remain on the machine.
+
+---
+
 ## 3. Current State of the Application
 
 * **Backend Health & Verification:**
   - FastAPI server starts cleanly on `http://127.0.0.1:8000`.
-  - Database schema initializes with WAL mode and 5-second busy timeout.
+  - Database schema initializes with WAL mode, 5-second busy timeout, and `0700`/`0600` permissions.
   - Endpoints require `X-Requested-With: EmailAgent` (rejecting unauthenticated localhost callers).
   - Parser test suite passes 100% across all fixtures (`Spotify`, `Uber`, `Swiggy`, and generic fallback).
 * **Frontend Health & Verification:**

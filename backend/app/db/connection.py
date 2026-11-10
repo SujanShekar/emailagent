@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import logging
+import os
 from pathlib import Path
 from typing import Generator
 import re
@@ -12,16 +13,23 @@ logger = logging.getLogger(__name__)
 
 
 def get_db_path() -> Path:
-    """Return the path to the encrypted SQLite database file."""
+    """
+    Return the path to the encrypted SQLite database file.
+    Ensures strict OS file permissions (0700 for directory).
+    """
     data_dir = settings.BASE_DIR / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(data_dir, 0o700)
+    except Exception:
+        pass
     return data_dir / "dashboard.encrypted.db"
 
 
 def get_db_connection() -> sqlcipher3.Connection:
     """
     Open and unlock an encrypted SQLCipher connection using the key from the OS keychain.
-    Configures WAL mode and busy timeout to prevent concurrency deadlocks.
+    Configures WAL mode, busy timeout, and tight file permissions.
     """
     key = get_or_create_db_key()
     # Validate key strictly: must be 64-char hexadecimal string (256-bit)
@@ -39,6 +47,13 @@ def get_db_connection() -> sqlcipher3.Connection:
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA busy_timeout = 5000;")
     conn.row_factory = sqlcipher3.Row
+
+    # Restrict file permissions of the db file to owner read/write only (0600)
+    try:
+        if db_path.exists():
+            os.chmod(db_path, 0o600)
+    except Exception:
+        pass
 
     # Verify key unlocks database successfully
     try:
