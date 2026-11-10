@@ -113,10 +113,18 @@ async def process_queued_candidate_emails(batch_size: int = 50) -> Dict[str, int
     stats = {"processed": 0, "extracted": 0, "ignored": 0}
 
     with get_db() as conn:
+        # Atomic claim: fetch up to batch_size pending candidate IDs and immediately mark them as 'PROCESSING'
         pending_rows = conn.execute(
             "SELECT message_id FROM candidate_emails WHERE status IN ('PENDING', 'pending') LIMIT ?;",
             (batch_size,),
         ).fetchall()
+        if pending_rows:
+            claimed_ids = [r["message_id"] for r in pending_rows]
+            placeholders = ",".join("?" for _ in claimed_ids)
+            conn.execute(
+                f"UPDATE candidate_emails SET status = 'PROCESSING' WHERE message_id IN ({placeholders});",
+                claimed_ids,
+            )
 
     if not pending_rows:
         return stats

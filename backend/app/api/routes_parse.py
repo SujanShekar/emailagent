@@ -73,7 +73,7 @@ async def list_transactions(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
 
 
 @router.patch("/transactions/{tx_id}/category")
-async def update_category(tx_id: str, payload: dict):
+async def update_category(tx_id: str, payload: dict, background_tasks: BackgroundTasks):
     new_cat = payload.get("category")
     if not new_cat:
         raise HTTPException(status_code=400, detail="category required")
@@ -87,8 +87,6 @@ async def update_category(tx_id: str, payload: dict):
             "INSERT INTO corrections (transaction_id, field, old_value, new_value) VALUES (?,?,?,?)",
             (tx_id, "category", old, new_cat),
         )
-    try:
-        train_model()
-    except Exception:
-        pass
+    # Offload retraining to background task to keep API response fast
+    background_tasks.add_task(train_model)
     return {"id": tx_id, "category": new_cat}

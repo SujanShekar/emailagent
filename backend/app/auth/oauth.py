@@ -1,4 +1,5 @@
 import asyncio
+import html
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import json
 import logging
@@ -55,7 +56,13 @@ class InMemoryTokenStore:
         self.scope = None
 
 
-token_store = InMemoryTokenStore()
+# Global reference to main asyncio loop to safely schedule coroutines from threads
+main_app_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def set_main_loop(loop: asyncio.AbstractEventLoop):
+    global main_app_loop
+    main_app_loop = loop
 
 
 class AuthState:
@@ -64,28 +71,51 @@ class AuthState:
         self.status: str = "idle"  # idle, in_progress, connected, error
         self.error_message: Optional[str] = None
         self.auth_url: Optional[str] = None
+        self.active_server: Optional["OAuthLoopbackServer"] = None
         self.lock = threading.Lock()
 
-    def set_in_progress(self, auth_url: str):
+    def set_in_progress(self, auth_url: str, server: Optional["OAuthLoopbackServer"] = None):
         with self.lock:
+            # Terminate and close any existing loopback server before starting a new one
+            if self.active_server:
+                try:
+                    self.active_server.shutdown()
+                    self.active_server.server_close()
+                except Exception:
+                    pass
+            self.active_server = server
             self.status = "in_progress"
             self.auth_url = auth_url
             self.error_message = None
 
+    def clear_active_server(self, server: "OAuthLoopbackServer"):
+        with self.lock:
+            if self.active_server is server:
+                self.active_server = None
+
     def set_connected(self):
         with self.lock:
+            self.active_server = None
             self.status = "connected"
             self.auth_url = None
             self.error_message = None
 
     def set_error(self, message: str):
         with self.lock:
+            self.active_server = None
             self.status = "error"
             self.auth_url = None
             self.error_message = message
 
     def set_idle(self):
         with self.lock:
+            if self.active_server:
+                try:
+                    self.active_server.shutdown()
+                    self.active_server.server_close()
+                except Exception:
+                    pass
+                self.active_server = None
             self.status = "idle"
             self.auth_url = None
             self.error_message = None
@@ -164,15 +194,18 @@ class LoopbackCallbackHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
 
+        safe_title = html.escape(title)
+        safe_message = html.escape(message)
+
         color = "#10b981" if success else "#ef4444"
         badge = "Connected" if success else "Error"
         bg_badge = "rgba(16, 185, 129, 0.15)" if success else "rgba(239, 68, 68, 0.15)"
 
-        html = f"""<!DOCTYPE html>
+        html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>{title}</title>
+  <title>{safe_title}</title>
   <style>
     body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -221,8 +254,8 @@ class LoopbackCallbackHandler(BaseHTTPRequestHandler):
 <body>
   <div class="card">
     <div class="badge">{badge}</div>
-    <h1>{title}</h1>
-    <p>{message}</p>
+    <h1>{safe_title}</h1>
+    <p>{safe_message}</p>
   </div>
   <script>
     if ({str(success).lower()}) {{
@@ -231,7 +264,7 @@ class LoopbackCallbackHandler(BaseHTTPRequestHandler):
   </script>
 </body>
 </html>"""
-        self.wfile.write(html.encode("utf-8"))
+        self.wfile.write(html_content.encode("utf-8"))
 
 
 class OAuthLoopbackServer(HTTPServer):
@@ -332,14 +365,17 @@ def _run_loopback_flow(
         auth_state.set_connected()
         logger.info("Successfully completed Google OAuth flow.")
 
-        # Automatically kick off initial backfill in the background
+        # Automatically kick off initial backfill safely on the main event loop
         try:
             from app.sync.sync_engine import sync_engine
-            backfill_loop = asyncio.new_event_loop()
-            threading.Thread(
-                target=lambda: (backfill_loop.run_until_complete(sync_engine.run_backfill()), backfill_loop.close()),
-                daemon=True,
-            ).start()
+            if main_app_loop and main_app_loop.is_running():
+                asyncio.run_coroutine_threadsafe(sync_engine.run_backfill(), main_app_loop)
+            else:
+                backfill_loop = asyncio.new_event_loop()
+                threading.Thread(
+                    target=lambda: (backfill_loop.run_until_complete(sync_engine.run_backfill()), backfill_loop.close()),
+                    daemon=True,
+                ).start()
         except Exception as e:
             logger.warning(f"Could not automatically trigger backfill: {e}")
 
@@ -347,6 +383,7 @@ def _run_loopback_flow(
         logger.exception("Error during OAuth callback flow")
         auth_state.set_error(f"Unexpected error during authentication: {str(e)}")
     finally:
+        auth_state.clear_active_server(server)
         try:
             server.server_close()
         except Exception:
@@ -388,7 +425,7 @@ async def start_oauth_flow() -> Tuple[str, str]:
     }
 
     auth_url = f"{GOOGLE_AUTH_URL}?{urllib.parse.urlencode(params)}"
-    auth_state.set_in_progress(auth_url)
+    auth_state.set_in_progress(auth_url, server=server)
 
     # Launch background thread to handle loopback redirect
     worker_thread = threading.Thread(
