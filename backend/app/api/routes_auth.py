@@ -4,14 +4,19 @@ from pydantic import BaseModel, Field
 
 from app.auth.keychain import (
     delete_client_credentials,
+    delete_imap_credentials,
     get_google_credentials,
+    get_imap_credentials,
     save_client_credentials,
+    save_imap_credentials,
 )
 from app.auth.oauth import (
     auth_state,
     disconnect_gmail,
     start_oauth_flow,
 )
+from app.sync.imap_client import ImapClient
+from app.sync.sync_engine import sync_engine
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -31,6 +36,63 @@ class AuthStartResponse(BaseModel):
     status: str
     auth_url: str
     redirect_uri: str
+
+
+class ImapCredentialsRequest(BaseModel):
+    provider: str = Field("gmail", description="Provider name: gmail, outlook, yahoo, or custom")
+    email: str = Field(..., description="Email address")
+    password: str = Field(..., description="16-character App Password")
+    server: Optional[str] = Field(None, description="Custom IMAP server address if provider is custom")
+    port: int = Field(993, description="IMAP SSL Port (default 993)")
+
+
+class ImapCredentialsResponse(BaseModel):
+    configured: bool
+    provider: Optional[str] = None
+    email: Optional[str] = None
+    source: Optional[str] = None
+
+
+@router.get("/imap/credentials", response_model=ImapCredentialsResponse)
+async def check_imap_credentials():
+    """Check if IMAP App Password credentials have been configured."""
+    prov, email, _, _, _, source = get_imap_credentials()
+    if email:
+        return ImapCredentialsResponse(
+            configured=True,
+            provider=prov,
+            email=email,
+            source=source,
+        )
+    return ImapCredentialsResponse(configured=False)
+
+
+@router.post("/imap/credentials")
+async def save_imap_login(payload: ImapCredentialsRequest):
+    """Save IMAP App Password credentials securely in OS Keychain and verify connection."""
+    prov = payload.provider.strip().lower()
+    email_addr = payload.email.strip()
+    app_pwd = payload.password.strip().replace(" ", "")
+
+    if not email_addr or not app_pwd:
+        raise HTTPException(status_code=400, detail="Email and App Password cannot be empty.")
+
+    # Validate read-only connection
+    client = ImapClient(provider=prov, username=email_addr, password=app_pwd, server=payload.server, port=payload.port)
+    success, msg = client.test_connection()
+    if not success:
+        raise HTTPException(status_code=400, detail=f"IMAP Authentication failed: {msg}")
+
+    # Store in keychain
+    save_imap_credentials(prov, email_addr, app_pwd, payload.server, payload.port)
+    return {"message": f"Successfully connected to {prov.capitalize()} ({email_addr}) via read-only IMAP."}
+
+
+@router.delete("/imap/credentials")
+async def clear_imap_login():
+    """Remove IMAP credentials from Keychain."""
+    delete_imap_credentials()
+    return {"message": "IMAP credentials removed from Keychain."}
 
 
 @router.get("/credentials", response_model=CredentialsResponse)
@@ -89,8 +151,22 @@ async def initiate_google_auth():
 
 @router.get("/google/status")
 async def get_google_auth_status():
-    """Check the current authorization state."""
-    return auth_state.get_status_summary()
+    """Check the current authorization state (OAuth or IMAP)."""
+    prov, imap_user, _, _, _, source = get_imap_credentials()
+    if imap_user:
+        return {
+            "authenticated": True,
+            "status": "connected",
+            "auth_mode": "imap",
+            "provider": prov or "gmail",
+            "email": imap_user,
+            "error_message": None,
+            "auth_url": None,
+        }
+    oauth_summary = auth_state.get_status_summary()
+    oauth_summary["auth_mode"] = "oauth"
+    oauth_summary["provider"] = "gmail"
+    return oauth_summary
 
 
 @router.post("/google/disconnect")

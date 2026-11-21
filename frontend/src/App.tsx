@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useRef, useMemo } from "react";
 import { apiFetch } from "./api";
 import {
   ShieldCheck,
@@ -6,7 +6,6 @@ import {
   KeyRound,
   CheckCircle2,
   AlertCircle,
-  ExternalLink,
   RefreshCw,
   LogOut,
   ChevronDown,
@@ -17,11 +16,18 @@ import {
   Layers,
   Sparkles,
   Receipt,
+  Search,
+  ArrowUpRight,
+  Lock,
+  Wallet,
+  Calendar,
 } from "lucide-react";
 
 interface AuthStatus {
   authenticated: boolean;
   status: "idle" | "in_progress" | "connected" | "error";
+  auth_mode?: "oauth" | "imap" | "none";
+  provider?: string;
   email: string | null;
   error_message: string | null;
   auth_url: string | null;
@@ -31,6 +37,13 @@ interface CredentialsInfo {
   configured: boolean;
   source?: string;
   client_id_preview?: string;
+}
+
+interface ImapCredentialsInfo {
+  configured: boolean;
+  provider?: string;
+  email?: string;
+  source?: string;
 }
 
 interface SyncStatus {
@@ -70,6 +83,8 @@ interface TransactionItem {
   date: string;
   payment_method: string | null;
   reference_id: string | null;
+  sender_email?: string;
+  subject?: string;
   confidence: number;
   verified: boolean;
 }
@@ -89,6 +104,17 @@ export default function App() {
   const [clientSecretInput, setClientSecretInput] = useState("");
   const [credSaving, setCredSaving] = useState(false);
   const [credMsg, setCredMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Unified IMAP App Password States (Option A)
+  const [, setImapInfo] = useState<ImapCredentialsInfo>({ configured: false });
+  const [imapProvider, setImapProvider] = useState<"gmail" | "outlook" | "yahoo" | "custom">("gmail");
+  const [imapEmail, setImapEmail] = useState("");
+  const [imapPassword, setImapPassword] = useState("");
+  const [imapServer, setImapServer] = useState("");
+  const [imapPort, setImapPort] = useState(993);
+  const [imapSaving, setImapSaving] = useState(false);
+  const [imapMsg, setImapMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [activeLoginTab, setActiveLoginTab] = useState<"imap" | "oauth">("imap");
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
     authenticated: false,
@@ -112,6 +138,12 @@ export default function App() {
 
   const [candidates, setCandidates] = useState<CandidateMessage[]>([]);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
+  const [filterMode, setFilterMode] = useState<"raw" | "by_email" | "by_header">("raw");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [showCandidateQueue, setShowCandidateQueue] = useState(false);
   const [isStartingAuth, setIsStartingAuth] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [isTriggeringSync, setIsTriggeringSync] = useState(false);
@@ -119,6 +151,105 @@ export default function App() {
 
   const authPollRef = useRef<number | null>(null);
   const syncPollRef = useRef<number | null>(null);
+
+  const toggleGroup = (groupKey: string) => {
+    setExpandedGroups((prev) => ({
+      ...prev,
+      [groupKey]: !prev[groupKey],
+    }));
+  };
+
+  // Filtered transactions (Date Range + Search query)
+  const filteredTransactions = useMemo(() => {
+    let list = transactions;
+
+    // 1. Date Range filtering (works in tandem with Raw, By Sender, and By Merchant)
+    if (startDate) {
+      list = list.filter((t) => (t.date ? t.date >= startDate : true));
+    }
+    if (endDate) {
+      list = list.filter((t) => (t.date ? t.date <= endDate : true));
+    }
+
+    // 2. Search query filtering
+    if (!searchQuery.trim()) return list;
+    const q = searchQuery.toLowerCase().trim();
+    return list.filter(
+      (t) =>
+        t.merchant_name?.toLowerCase().includes(q) ||
+        t.sender_email?.toLowerCase().includes(q) ||
+        t.subject?.toLowerCase().includes(q) ||
+        t.category?.toLowerCase().includes(q) ||
+        t.reference_id?.toLowerCase().includes(q) ||
+        t.amount.toString().includes(q)
+    );
+  }, [transactions, startDate, endDate, searchQuery]);
+
+  // Grouped transaction calculations for custom filters
+  const groupedTransactions = useMemo(() => {
+    if (filterMode === "raw") return [];
+
+    const groups: Record<
+      string,
+      {
+        key: string;
+        title: string;
+        subtitle: string;
+        totalAmount: number;
+        currency: string;
+        items: TransactionItem[];
+      }
+    > = {};
+
+    filteredTransactions.forEach((tx) => {
+      let groupKey = "";
+      let title = "";
+      let subtitle = "";
+
+      if (filterMode === "by_email") {
+        groupKey = (tx.sender_email || "unknown@sender").toLowerCase().trim();
+        title = groupKey;
+        subtitle = `${tx.merchant_name} (${tx.category})`;
+      } else {
+        // filterMode === "by_header" (groups by Header / Merchant)
+        groupKey = (tx.merchant_name || tx.subject || "General").toLowerCase().trim();
+        title = tx.merchant_name || "Merchant";
+        subtitle = tx.subject || tx.sender_email || "Header / Alert";
+      }
+
+      if (!groups[groupKey]) {
+        groups[groupKey] = {
+          key: groupKey,
+          title,
+          subtitle,
+          totalAmount: 0,
+          currency: tx.currency || "INR",
+          items: [],
+        };
+      }
+      groups[groupKey].totalAmount += tx.amount;
+      groups[groupKey].items.push(tx);
+    });
+
+    return Object.values(groups).sort((a, b) => b.totalAmount - a.totalAmount);
+  }, [filteredTransactions, filterMode]);
+
+  // Summary Metrics (reacts to date range & search filter)
+  const metrics = useMemo(() => {
+    const list = filteredTransactions;
+    const total = list.reduce((acc, t) => acc + t.amount, 0);
+    const avg = list.length > 0 ? total / list.length : 0;
+    const mainCurrency = list[0]?.currency || transactions[0]?.currency || "INR";
+    const subCount = list.filter((t) => t.category?.toLowerCase().includes("sub")).length;
+
+    return {
+      total,
+      avg,
+      mainCurrency,
+      subCount,
+      count: list.length,
+    };
+  }, [filteredTransactions, transactions]);
 
   const fetchAuthStatus = async () => {
     try {
@@ -141,6 +272,18 @@ export default function App() {
       }
     } catch (err) {
       console.error("Failed to fetch credentials info", err);
+    }
+  };
+
+  const fetchImapCredentials = async () => {
+    try {
+      const res = await apiFetch("/api/auth/imap/credentials");
+      if (res.ok) {
+        const data: ImapCredentialsInfo = await res.json();
+        setImapInfo(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch IMAP credentials info", err);
     }
   };
 
@@ -170,7 +313,7 @@ export default function App() {
 
   const fetchCandidates = async () => {
     try {
-      const res = await apiFetch("/api/sync/candidates?limit=25");
+      const res = await apiFetch("/api/sync/candidates?limit=50");
       if (res.ok) {
         const data = await res.json();
         setCandidates(data.items || []);
@@ -182,7 +325,7 @@ export default function App() {
 
   const fetchTransactions = async () => {
     try {
-      const res = await apiFetch("/api/parse/transactions?limit=25");
+      const res = await apiFetch("/api/parse/transactions?limit=250");
       if (res.ok) {
         const data = await res.json();
         setTransactions(data.items || []);
@@ -195,6 +338,7 @@ export default function App() {
   useEffect(() => {
     fetchAuthStatus();
     fetchCredentials();
+    fetchImapCredentials();
     fetchSyncStatus();
     fetchParseStats();
     fetchCandidates();
@@ -227,7 +371,7 @@ export default function App() {
         await fetchParseStats();
         await fetchCandidates();
         await fetchTransactions();
-      }, 2500);
+      }, 3000);
     } else {
       if (syncPollRef.current) {
         clearInterval(syncPollRef.current);
@@ -265,19 +409,57 @@ export default function App() {
     }
   };
 
+  const handleSaveImap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!imapEmail.trim() || !imapPassword.trim()) {
+      setImapMsg({ type: "error", text: "Please enter your email and app password." });
+      return;
+    }
+
+    setImapSaving(true);
+    setImapMsg(null);
+    try {
+      const res = await apiFetch("/api/auth/imap/credentials", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: imapProvider,
+          email: imapEmail.trim(),
+          password: imapPassword.trim(),
+          server: imapProvider === "custom" ? imapServer.trim() : undefined,
+          port: Number(imapPort) || 993,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to verify IMAP credentials");
+
+      setImapMsg({ type: "success", text: data.message || "Connected successfully via read-only IMAP!" });
+      setImapPassword("");
+      await fetchAuthStatus();
+      await fetchImapCredentials();
+      await fetchSyncStatus();
+    } catch (err: any) {
+      setImapMsg({ type: "error", text: err.message });
+    } finally {
+      setImapSaving(false);
+    }
+  };
+
   const handleDisconnect = async () => {
-    if (!window.confirm("Are you sure you want to disconnect Gmail? This will revoke the token and remove secrets from your OS keychain.")) {
+    if (!window.confirm("Are you sure you want to disconnect? This will revoke access and remove secrets from your OS keychain.")) {
       return;
     }
     setIsDisconnecting(true);
     try {
-      const res = await apiFetch("/api/auth/google/disconnect", { method: "POST" });
-      if (res.ok) {
-        await fetchAuthStatus();
-        await fetchSyncStatus();
-        setCandidates([]);
-        setTransactions([]);
-      }
+      await apiFetch("/api/auth/google/disconnect", { method: "POST" });
+      await apiFetch("/api/auth/imap/credentials", { method: "DELETE" });
+      await fetchAuthStatus();
+      await fetchSyncStatus();
+      await fetchParseStats();
+      await fetchImapCredentials();
+      setCandidates([]);
+      setTransactions([]);
     } catch (err) {
       console.error("Failed to disconnect", err);
     } finally {
@@ -359,258 +541,619 @@ export default function App() {
     }
   };
 
+  const getMerchantBadge = (name: string) => {
+    const n = (name || "").toLowerCase();
+    if (n.includes("uber")) {
+      return { letter: "U", bg: "bg-zinc-800 text-white border-zinc-700" };
+    }
+    if (n.includes("swiggy")) {
+      return { letter: "S", bg: "bg-orange-500/15 text-orange-400 border-orange-500/20" };
+    }
+    if (n.includes("spotify")) {
+      return { letter: "♫", bg: "bg-emerald-500/15 text-emerald-400 border-emerald-500/20" };
+    }
+    if (n.includes("act") || n.includes("fiber")) {
+      return { letter: "A", bg: "bg-blue-500/15 text-blue-400 border-blue-500/20" };
+    }
+    return { letter: name.charAt(0).toUpperCase() || "M", bg: "bg-indigo-500/15 text-indigo-400 border-indigo-500/20" };
+  };
+
   return (
-    <div className="min-h-screen bg-[#0b0f19] text-gray-100 flex flex-col font-sans selection:bg-purple-500/30">
-      {/* Top Navigation */}
-      <header className="border-b border-gray-800/80 bg-[#0d121f]/90 backdrop-blur sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
+    <div className="min-h-screen app-bg text-zinc-100 flex flex-col font-sans selection:bg-blue-500/30">
+      {/* Sleek Top Navigation Bar */}
+      <header className="sticky top-0 z-50 border-b border-white/[0.12] bg-[#222a3d]/95 backdrop-blur-xl transition-all">
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+          {/* Logo & Brand */}
           <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-500 flex items-center justify-center shadow-lg shadow-purple-500/20">
-              <Mail className="w-5 h-5 text-white" />
+            <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30">
+              <Receipt className="w-4 h-4" />
             </div>
-            <div>
-              <span className="font-bold text-lg tracking-tight bg-gradient-to-r from-white via-gray-200 to-gray-400 bg-clip-text text-transparent">
-                Payment Dashboard
+            <div className="flex items-center space-x-2">
+              <span className="font-bold text-sm tracking-tight text-white font-sans">
+                EmailAgent
               </span>
-              <span className="ml-2 text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20">
-                Phase 3 Parser
+              <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-zinc-400 border border-white/[0.08]">
+                Local
               </span>
             </div>
           </div>
 
-          <div className="flex items-center space-x-3 text-xs">
-            <div className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-800 text-gray-400">
-              <Database className="w-3.5 h-3.5 text-indigo-400" />
-              <span>SQLCipher Encrypted</span>
+          {/* System Status Indicators (Pills) */}
+          <div className="hidden md:flex items-center space-x-2 text-[11px]">
+            <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-white/[0.03] border border-white/[0.08] text-zinc-300">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span>Localhost</span>
             </div>
-            <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-800 text-gray-400">
-              <Server className="w-3.5 h-3.5 text-emerald-400" />
-              <span>127.0.0.1:8000</span>
+            <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-white/[0.03] border border-white/[0.08] text-zinc-400">
+              <Lock className="w-3 h-3 text-blue-400" />
+              <span>Encrypted</span>
             </div>
-            <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-800 text-gray-400">
-              <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-              <span>OS Keychain</span>
+            <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-white/[0.03] border border-white/[0.08] text-zinc-400">
+              <ShieldCheck className="w-3 h-3 text-purple-400" />
+              <span>Keychain</span>
             </div>
+          </div>
+
+          {/* Header Action Right */}
+          <div className="flex items-center space-x-3">
+            {authStatus.authenticated ? (
+              <div className="flex items-center space-x-2">
+                <div className="flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  <span className="font-medium max-w-[140px] truncate">{authStatus.email}</span>
+                  <span className="text-[10px] uppercase tracking-wider text-emerald-500 font-mono font-semibold">
+                    {authStatus.provider || "Mail"}
+                  </span>
+                </div>
+                <button
+                  onClick={handleDisconnect}
+                  disabled={isDisconnecting}
+                  className="p-2 rounded-xl bg-white/[0.04] hover:bg-red-500/10 hover:text-red-400 text-zinc-400 border border-white/[0.08] hover:border-red-500/20 transition cursor-pointer"
+                  title="Disconnect Mailbox"
+                >
+                  {isDisconnecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center space-x-1.5 text-xs text-zinc-400">
+                <span className="inline-block w-2 h-2 rounded-full bg-amber-400/80" />
+                <span>Ready</span>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Container */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-10 flex flex-col justify-start space-y-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-7 flex flex-col space-y-6">
         {/* Connected Dashboard View */}
         {authStatus.authenticated ? (
           <div className="space-y-6">
-            {/* Header Status Bar */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center space-x-4">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
-                  <CheckCircle2 className="w-6 h-6 text-emerald-400" />
-                </div>
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <h2 className="text-xl font-bold text-white">Gmail Connected</h2>
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                      Live
-                    </span>
-                  </div>
-                  <p className="text-xs sm:text-sm text-gray-400 mt-0.5">
-                    {authStatus.email ? (
-                      <span>Authenticated as <strong className="text-gray-200">{authStatus.email}</strong></span>
-                    ) : (
-                      "OAuth 2.0 PKCE Session Active"
-                    )}
-                  </p>
-                </div>
+            {/* Minimal Doss Action Header */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-[#232d43] border border-white/[0.12] backdrop-blur-xl">
+              <div>
+                <h1 className="text-xl font-bold tracking-tight text-white font-sans">
+                  Transactions
+                </h1>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Local read-only sync &amp; extraction
+                </p>
               </div>
 
-              <div className="flex items-center space-x-3">
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   onClick={handleProcessQueue}
                   disabled={isProcessingQueue || parseStats.pending_count === 0}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-semibold shadow-md shadow-emerald-600/20 transition flex items-center space-x-2 disabled:opacity-50 cursor-pointer"
-                  title="Run layered parsers on queued PENDING emails"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition flex items-center space-x-2 disabled:opacity-40 cursor-pointer shadow-sm"
                 >
                   <Sparkles className={`w-3.5 h-3.5 ${isProcessingQueue ? "animate-spin" : ""}`} />
-                  <span>{isProcessingQueue ? "Parsing..." : "Parse Queued Emails"}</span>
+                  <span>{isProcessingQueue ? "Parsing..." : `Parse Queue (${parseStats.pending_count})`}</span>
                 </button>
 
                 <button
                   onClick={handleTriggerSync}
                   disabled={isTriggeringSync || syncStatus.activity !== "idle"}
-                  className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-md shadow-purple-600/20 transition flex items-center space-x-2 disabled:opacity-50 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-xs font-medium border border-white/[0.08] transition flex items-center space-x-2 disabled:opacity-40 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.activity !== "idle" ? "animate-spin" : ""}`} />
-                  <span>{syncStatus.activity === "idle" ? "Sync Now" : "Syncing..."}</span>
+                  <span>{syncStatus.activity === "idle" ? "Sync" : "Scanning..."}</span>
                 </button>
 
                 <button
                   onClick={handleTriggerBackfill}
                   disabled={isTriggeringSync || syncStatus.activity !== "idle"}
-                  className="px-3 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium border border-gray-700/60 transition disabled:opacity-50"
-                  title="Re-run candidate pre-filter backfill"
+                  className="px-3.5 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-200 text-xs font-medium border border-white/[0.06] transition disabled:opacity-40 cursor-pointer"
+                  title="Deep search past months"
                 >
                   <span>Full Backfill</span>
                 </button>
-
-                <button
-                  onClick={handleDisconnect}
-                  disabled={isDisconnecting}
-                  className="px-3 py-2 rounded-xl bg-gray-800/80 hover:bg-red-950/40 hover:text-red-400 text-gray-400 border border-gray-700/60 hover:border-red-500/30 text-xs font-medium transition flex items-center space-x-1.5"
-                >
-                  {isDisconnecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
-                  <span>Disconnect</span>
-                </button>
               </div>
             </div>
 
-            {/* Sync & Parser Metrics Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 shadow-xl">
-                <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
-                  Queued Candidates
-                </span>
-                <div className="text-2xl font-black text-white font-mono">{parseStats.total_candidates}</div>
-                <div className="flex items-center space-x-2 mt-1 text-[11px]">
-                  <span className="text-amber-400 font-semibold">{parseStats.pending_count} PENDING</span>
-                  <span className="text-gray-600">&bull;</span>
-                  <span className="text-emerald-400 font-semibold">{parseStats.completed_count} COMPLETED</span>
+            {/* Doss-Style 4 Metric Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* Total Spend */}
+              <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5 relative overflow-hidden group hover:border-white/[0.15] transition">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                    Total Spend
+                  </span>
+                  <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center border border-blue-500/20">
+                    <Wallet className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+                <div className="text-2xl font-bold text-white font-mono tracking-tight">
+                  {metrics.mainCurrency}{" "}
+                  {metrics.total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  <span className="text-emerald-400 font-semibold">{transactions.length}</span> receipts verified
                 </div>
               </div>
 
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 shadow-xl">
-                <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
-                  Extracted Transactions
-                </span>
-                <div className="text-2xl font-black text-emerald-400 font-mono">{parseStats.transactions_count}</div>
-                <span className="text-[11px] text-gray-400 mt-0.5 block">Deduplicated in SQLCipher</span>
+              {/* Pending Queue */}
+              <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5 relative overflow-hidden group hover:border-white/[0.15] transition">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                    Candidate Queue
+                  </span>
+                  <div className="w-7 h-7 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center border border-amber-500/20">
+                    <Layers className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+                <div className="text-2xl font-bold text-amber-400 font-mono tracking-tight">
+                  {parseStats.pending_count}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  <span>{parseStats.completed_count} / {parseStats.total_candidates} processed</span>
+                </div>
               </div>
 
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 shadow-xl">
-                <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
-                  Sync Engine Status
-                </span>
-                <div className="text-sm font-bold text-purple-300 mt-1 flex items-center space-x-1.5">
-                  <Clock className="w-4 h-4 text-purple-400" />
-                  <span className="capitalize">{syncStatus.activity}</span>
+              {/* Average Bill */}
+              <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5 relative overflow-hidden group hover:border-white/[0.15] transition">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                    Average Bill
+                  </span>
+                  <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center border border-indigo-500/20">
+                    <Calendar className="w-3.5 h-3.5" />
+                  </div>
                 </div>
-                <span className="text-[11px] text-gray-400 mt-0.5 block">APScheduler (10-min interval)</span>
+                <div className="text-2xl font-bold text-white font-mono tracking-tight">
+                  {metrics.mainCurrency}{" "}
+                  {metrics.avg.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  <span className="text-blue-400 font-semibold">{metrics.subCount}</span> recurring
+                </div>
               </div>
 
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 shadow-xl">
-                <span className="text-gray-500 uppercase tracking-wider text-[10px] font-semibold block mb-1">
-                  Active Parsers
-                </span>
-                <div className="text-sm font-semibold text-gray-200 mt-1 flex items-center space-x-1">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Swiggy, Uber, Spotify</span>
+              {/* Pipeline Engine */}
+              <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5 relative overflow-hidden group hover:border-white/[0.15] transition">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                    Sync Engine
+                  </span>
+                  <div className="w-7 h-7 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center border border-purple-500/20">
+                    <Clock className="w-3.5 h-3.5" />
+                  </div>
                 </div>
-                <span className="text-[11px] text-gray-400 mt-0.5 block">+ Stage C Generic Extractor</span>
+                <div className="text-xl font-bold text-white capitalize flex items-center space-x-1.5 mt-0.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span>{syncStatus.activity}</span>
+                </div>
+                <div className="text-[11px] text-zinc-400 truncate mt-1">
+                  {syncStatus.progress_message || "10-min interval"}
+                </div>
               </div>
             </div>
 
-            {/* Extracted Transactions Table */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center space-x-2">
-                  <Receipt className="w-4 h-4 text-emerald-400" />
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                    Extracted Financial Transactions ({transactions.length})
-                  </h3>
+            {/* Financial Ledger Section (Doss-Styled Filter & Data Table) */}
+            <div className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 sm:p-7 shadow-[0_12px_40px_rgba(0,0,0,0.3)] backdrop-blur-xl">
+              {/* Header with Search & Segmented Pill Controls */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6">
+                <div>
+                  <div className="flex items-center space-x-2.5">
+                    <Receipt className="w-4 h-4 text-blue-400" />
+                    <h2 className="text-base font-bold text-white tracking-tight">
+                      Records
+                    </h2>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 font-mono">
+                      {filteredTransactions.length}
+                    </span>
+                  </div>
                 </div>
-                <span className="text-xs text-gray-400">
-                  Deduplicated on Reference ID & Date/Amount
-                </span>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                  {/* Search Input Bar */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search merchant, email, ID..."
+                      className="w-full sm:w-64 text-xs pl-8 pr-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-blue-500 transition font-sans"
+                    />
+                    {searchQuery && (
+                      <button
+                        onClick={() => setSearchQuery("")}
+                        className="text-[10px] text-zinc-400 hover:text-white absolute right-2.5 top-1/2 -translate-y-1/2"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Doss Segmented Pill Switcher */}
+                  <div className="flex items-center space-x-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs">
+                    <button
+                      onClick={() => setFilterMode("raw")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                        filterMode === "raw"
+                          ? "bg-white text-zinc-950 font-semibold shadow-sm"
+                          : "text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      Raw
+                    </button>
+                    <button
+                      onClick={() => setFilterMode("by_email")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                        filterMode === "by_email"
+                          ? "bg-white text-zinc-950 font-semibold shadow-sm"
+                          : "text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      By Sender
+                    </button>
+                    <button
+                      onClick={() => setFilterMode("by_header")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                        filterMode === "by_header"
+                          ? "bg-white text-zinc-950 font-semibold shadow-sm"
+                          : "text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      By Merchant
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              {transactions.length === 0 ? (
-                <div className="text-center py-8 border border-dashed border-gray-800 rounded-xl text-gray-500 text-xs">
-                  <Receipt className="w-8 h-8 text-gray-600 mx-auto mb-2" />
-                  <p className="font-semibold text-gray-400">No transactions extracted yet.</p>
-                  <p className="mt-1 text-gray-500">
-                    Click <strong className="text-emerald-400">"Parse Queued Emails"</strong> above to extract bills and receipts from candidate emails.
+              {/* Dedicated Date Range Filter Bar (Works in tandem with Raw / By Sender / By Merchant) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 mb-6 rounded-2xl bg-[#1c2438] border border-white/[0.08] text-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex items-center space-x-2 text-zinc-300">
+                    <Calendar className="w-3.5 h-3.5 text-blue-400" />
+                    <span className="text-[10px] uppercase font-semibold tracking-wider text-zinc-400">
+                      Date Range
+                    </span>
+                  </div>
+
+                  <div className="flex items-center space-x-1.5">
+                    <span className="text-[10px] text-zinc-400">From</span>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="text-[10px] px-2.5 py-1.5 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-100 focus:outline-none focus:border-blue-500 font-mono transition"
+                    />
+                    <span className="text-[10px] text-zinc-400">To</span>
+                    <input
+                      type="date"
+                      value={endDate}
+                      onChange={(e) => setEndDate(e.target.value)}
+                      className="text-[10px] px-2.5 py-1.5 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-100 focus:outline-none focus:border-blue-500 font-mono transition"
+                    />
+                  </div>
+                </div>
+
+                {/* Quick Presets & Reset */}
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    onClick={() => {
+                      setStartDate("");
+                      setEndDate("");
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-medium transition cursor-pointer ${
+                      !startDate && !endDate
+                        ? "bg-blue-600 text-white"
+                        : "bg-white/[0.04] text-zinc-400 hover:text-white border border-white/[0.08]"
+                    }`}
+                  >
+                    All
+                  </button>
+                  <button
+                    onClick={() => {
+                      const d = new Date();
+                      const end = d.toISOString().slice(0, 10);
+                      d.setDate(d.getDate() - 30);
+                      setStartDate(d.toISOString().slice(0, 10));
+                      setEndDate(end);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-medium bg-white/[0.04] text-zinc-400 hover:text-white border border-white/[0.08] transition cursor-pointer"
+                  >
+                    30D
+                  </button>
+                  <button
+                    onClick={() => {
+                      setStartDate("2026-01-01");
+                      setEndDate("2026-12-31");
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-medium transition cursor-pointer ${
+                      startDate === "2026-01-01" && endDate === "2026-12-31"
+                        ? "bg-blue-600 text-white"
+                        : "bg-white/[0.04] text-zinc-400 hover:text-white border border-white/[0.08]"
+                    }`}
+                  >
+                    2026
+                  </button>
+                  <button
+                    onClick={() => {
+                      setStartDate("2025-01-01");
+                      setEndDate("2025-12-31");
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-medium transition cursor-pointer ${
+                      startDate === "2025-01-01" && endDate === "2025-12-31"
+                        ? "bg-blue-600 text-white"
+                        : "bg-white/[0.04] text-zinc-400 hover:text-white border border-white/[0.08]"
+                    }`}
+                  >
+                    2025
+                  </button>
+                  <button
+                    onClick={() => {
+                      setStartDate("2024-01-01");
+                      setEndDate("2024-12-31");
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-medium transition cursor-pointer ${
+                      startDate === "2024-01-01" && endDate === "2024-12-31"
+                        ? "bg-blue-600 text-white"
+                        : "bg-white/[0.04] text-zinc-400 hover:text-white border border-white/[0.08]"
+                    }`}
+                  >
+                    2024
+                  </button>
+
+                  {(startDate || endDate) && (
+                    <button
+                      onClick={() => {
+                        setStartDate("");
+                        setEndDate("");
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-medium text-red-400 hover:text-red-300 bg-red-500/10 border border-red-500/20 transition cursor-pointer flex items-center space-x-1"
+                      title="Reset date filter"
+                    >
+                      <span>Reset</span>
+                      <span>✕</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredTransactions.length === 0 ? (
+                <div className="text-center py-12 border border-dashed border-white/[0.08] rounded-2xl text-zinc-500 text-xs">
+                  <Receipt className="w-8 h-8 text-zinc-600 mx-auto mb-2" />
+                  <p className="font-semibold text-zinc-300">No records found</p>
+                  <p className="mt-1 text-zinc-500">
+                    {transactions.length === 0
+                      ? "Sync mailbox or parse queue to load transactions."
+                      : startDate || endDate
+                      ? "No records found within the selected date range. Try widening the dates or clicking Reset."
+                      : "Try adjusting your search filter."}
                   </p>
                 </div>
-              ) : (
+              ) : filterMode === "raw" ? (
+                /* 1. RAW STREAM VIEW (Doss Minimalist High-Density Table) */
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs text-gray-300">
-                    <thead className="bg-[#0b0f19] text-gray-400 uppercase text-[10px] tracking-wider border-b border-gray-800">
-                      <tr>
-                        <th className="px-4 py-2.5 font-semibold">Merchant</th>
-                        <th className="px-4 py-2.5 font-semibold">Amount</th>
-                        <th className="px-4 py-2.5 font-semibold">Date</th>
-                        <th className="px-4 py-2.5 font-semibold">Category</th>
-                        <th className="px-4 py-2.5 font-semibold">Reference ID</th>
-                        <th className="px-4 py-2.5 font-semibold">Confidence</th>
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-white/[0.08] text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                        <th className="pb-3 px-3 font-semibold">Merchant</th>
+                        <th className="pb-3 px-3 font-semibold">Sender Email</th>
+                        <th className="pb-3 px-3 font-semibold">Amount</th>
+                        <th className="pb-3 px-3 font-semibold">Date</th>
+                        <th className="pb-3 px-3 font-semibold">Category</th>
+                        <th className="pb-3 px-3 font-semibold">Reference ID</th>
+                        <th className="pb-3 px-3 font-semibold text-right">Confidence</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-800/60 font-mono text-[11px]">
-                      {transactions.map((t) => (
-                        <tr key={t.id} className="hover:bg-gray-800/30 transition">
-                          <td className="px-4 py-2.5 font-bold text-white font-sans">{t.merchant_name}</td>
-                          <td className="px-4 py-2.5 text-emerald-400 font-bold">
-                            {t.currency} {t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                          </td>
-                          <td className="px-4 py-2.5 text-gray-400">{t.date}</td>
-                          <td className="px-4 py-2.5 font-sans">
-                            <span className="px-2 py-0.5 rounded-full text-[10px] bg-purple-500/10 text-purple-400 border border-purple-500/20">
-                              {t.category}
-                            </span>
-                          </td>
-                          <td className="px-4 py-2.5 text-gray-400 truncate max-w-[150px]">{t.reference_id || "—"}</td>
-                          <td className="px-4 py-2.5 font-sans">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${t.confidence >= 0.9 ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : "bg-amber-500/10 text-amber-400 border border-amber-500/20"}`}>
-                              {Math.round(t.confidence * 100)}%
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                    <tbody className="divide-y divide-white/[0.04]">
+                      {filteredTransactions.map((t) => {
+                        const badge = getMerchantBadge(t.merchant_name);
+                        return (
+                          <tr key={t.id} className="hover:bg-white/[0.02] transition-colors group">
+                            {/* Merchant with Avatar */}
+                            <td className="py-3 px-3">
+                              <div className="flex items-center space-x-2.5">
+                                <div
+                                  className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-[11px] border ${badge.bg}`}
+                                >
+                                  {badge.letter}
+                                </div>
+                                <span className="font-semibold text-white">{t.merchant_name}</span>
+                              </div>
+                            </td>
+
+                            {/* Sender Email */}
+                            <td className="py-3 px-3 text-zinc-400 font-mono text-[11px] truncate max-w-[160px]">
+                              {t.sender_email || "—"}
+                            </td>
+
+                            {/* Amount */}
+                            <td className="py-3 px-3 font-mono font-semibold text-emerald-400 text-sm">
+                              {t.currency}{" "}
+                              {t.amount.toLocaleString(undefined, {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </td>
+
+                            {/* Date */}
+                            <td className="py-3 px-3 text-zinc-400 font-mono text-[11px]">{t.date}</td>
+
+                            {/* Category Badge */}
+                            <td className="py-3 px-3">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] bg-blue-500/10 text-blue-300 border border-blue-500/20 font-medium">
+                                {t.category}
+                              </span>
+                            </td>
+
+                            {/* Reference ID */}
+                            <td className="py-3 px-3 font-mono text-zinc-400 text-[11px] truncate max-w-[140px]">
+                              {t.reference_id || "—"}
+                            </td>
+
+                            {/* Confidence Badge */}
+                            <td className="py-3 px-3 text-right">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold font-mono ${
+                                  t.confidence >= 0.9
+                                    ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
+                                    : "bg-amber-500/15 text-amber-400 border border-amber-500/25"
+                                }`}
+                              >
+                                {Math.round(t.confidence * 100)}%
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
+                </div>
+              ) : (
+                /* 2 & 3. ACCORDION / GROUPED VIEW (Doss Modern Expandable Cards) */
+                <div className="space-y-3">
+                  {groupedTransactions.map((grp) => {
+                    const isExpanded = !!expandedGroups[grp.key];
+                    const badge = getMerchantBadge(grp.title);
+                    return (
+                      <div
+                        key={grp.key}
+                        className="rounded-2xl bg-[#1c2438] border border-white/[0.10] overflow-hidden transition-all hover:border-white/[0.14]"
+                      >
+                        {/* Group Header Row */}
+                        <div
+                          onClick={() => toggleGroup(grp.key)}
+                          className="px-5 py-3.5 flex items-center justify-between cursor-pointer hover:bg-white/[0.02] select-none"
+                        >
+                          <div className="flex items-center space-x-3.5">
+                            <div
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold text-xs border ${badge.bg}`}
+                            >
+                              {badge.letter}
+                            </div>
+                            <div>
+                              <div className="flex items-center space-x-2">
+                                <span className="text-sm font-bold text-white font-sans">{grp.title}</span>
+                                <span className="px-2 py-0.5 rounded-full text-[10px] bg-white/[0.06] text-zinc-300 font-mono">
+                                  {grp.items.length} {grp.items.length === 1 ? "receipt" : "receipts"}
+                                </span>
+                              </div>
+                              <span className="text-xs text-zinc-500 font-mono block mt-0.5">{grp.subtitle}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center space-x-4">
+                            <div className="text-right">
+                              <div className="text-sm font-bold text-emerald-400 font-mono">
+                                {grp.currency}{" "}
+                                {grp.totalAmount.toLocaleString(undefined, {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                              </div>
+                              <span className="text-[10px] text-zinc-500 uppercase tracking-wider block">
+                                Total Sum
+                              </span>
+                            </div>
+
+                            <div className="w-7 h-7 rounded-lg bg-white/[0.04] text-zinc-400 flex items-center justify-center group-hover:text-white">
+                              {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Collapsible Content */}
+                        {isExpanded && (
+                          <div className="border-t border-white/[0.08] bg-[#182132]/60 p-4">
+                            <table className="w-full text-left text-xs text-zinc-300">
+                              <thead>
+                                <tr className="text-zinc-500 uppercase text-[10px] tracking-wider border-b border-white/[0.06]">
+                                  <th className="pb-2 px-3 font-semibold">Date</th>
+                                  <th className="pb-2 px-3 font-semibold">Subject / Header</th>
+                                  <th className="pb-2 px-3 font-semibold">Amount</th>
+                                  <th className="pb-2 px-3 font-semibold">Category</th>
+                                  <th className="pb-2 px-3 font-semibold">Reference ID</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-white/[0.04] font-mono text-[11px]">
+                                {grp.items.map((item) => (
+                                  <tr key={item.id} className="hover:bg-white/[0.02]">
+                                    <td className="py-2.5 px-3 text-zinc-400">{item.date}</td>
+                                    <td className="py-2.5 px-3 text-zinc-200 font-sans max-w-[260px] truncate">
+                                      {item.subject || item.merchant_name}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-emerald-400 font-bold">
+                                      {item.currency}{" "}
+                                      {item.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-sans">
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-blue-500/10 text-blue-300 border border-blue-500/20 font-medium">
+                                        {item.category}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 text-zinc-400">{item.reference_id || "—"}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
 
-            {/* Candidate Queue Feed */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center space-x-2">
-                  <Layers className="w-4 h-4 text-purple-400" />
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                    Candidate Email Queue ({candidates.length} shown)
-                  </h3>
-                </div>
-                <div className="flex items-center space-x-2 text-xs">
-                  <span className="text-gray-400">Queue State:</span>
-                  <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold">
-                    {parseStats.pending_count} PENDING
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono text-[10px] font-bold">
-                    {parseStats.completed_count} COMPLETED
+            {/* Candidate Queue Toggle Drawer */}
+            <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowCandidateQueue(!showCandidateQueue)}
+                className="w-full px-5 py-3.5 flex items-center justify-between text-xs text-zinc-400 hover:text-white transition"
+              >
+                <div className="flex items-center space-x-2.5">
+                  <Layers className="w-4 h-4 text-blue-400" />
+                  <span className="font-semibold text-zinc-200">Candidate Queue</span>
+                  <span className="px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-400 text-[10px] font-mono">
+                    {candidates.length} shown
                   </span>
                 </div>
-              </div>
+                {showCandidateQueue ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
 
-              {candidates.length === 0 ? (
-                <div className="text-center py-8 border border-dashed border-gray-800 rounded-xl text-gray-500 text-xs">
-                  <p>No candidate emails found in the database.</p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs text-gray-300">
-                    <thead className="bg-[#0b0f19] text-gray-400 uppercase text-[10px] tracking-wider border-b border-gray-800">
-                      <tr>
-                        <th className="px-4 py-2.5 font-semibold">Message ID</th>
-                        <th className="px-4 py-2.5 font-semibold">Thread ID</th>
-                        <th className="px-4 py-2.5 font-semibold">Status</th>
-                        <th className="px-4 py-2.5 font-semibold">Discovered At</th>
+              {showCandidateQueue && (
+                <div className="border-t border-white/[0.06] p-5 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-zinc-500 uppercase text-[10px] tracking-wider border-b border-white/[0.06]">
+                        <th className="pb-2 px-3 font-semibold">Message ID</th>
+                        <th className="pb-2 px-3 font-semibold">Thread ID</th>
+                        <th className="pb-2 px-3 font-semibold">Status</th>
+                        <th className="pb-2 px-3 font-semibold">Discovered At</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-800/60 font-mono text-[11px]">
+                    <tbody className="divide-y divide-white/[0.04] font-mono text-[11px]">
                       {candidates.map((msg) => (
-                        <tr key={msg.message_id} className="hover:bg-gray-800/30 transition">
-                          <td className="px-4 py-2.5 text-purple-300">{msg.message_id}</td>
-                          <td className="px-4 py-2.5 text-gray-400">{msg.thread_id || "—"}</td>
-                          <td className="px-4 py-2.5">
+                        <tr key={msg.message_id} className="hover:bg-white/[0.02]">
+                          <td className="py-2 px-3 text-indigo-300">{msg.message_id}</td>
+                          <td className="py-2 px-3 text-zinc-500">{msg.thread_id || "—"}</td>
+                          <td className="py-2 px-3">
                             <span
                               className={`px-2 py-0.5 rounded-full text-[10px] uppercase font-sans font-bold ${
                                 msg.status.toUpperCase() === "COMPLETED"
@@ -621,7 +1164,7 @@ export default function App() {
                               {msg.status.toUpperCase()}
                             </span>
                           </td>
-                          <td className="px-4 py-2.5 text-gray-400 font-sans">
+                          <td className="py-2 px-3 text-zinc-500 font-sans">
                             {msg.created_at ? new Date(msg.created_at).toLocaleString() : "Just now"}
                           </td>
                         </tr>
@@ -633,212 +1176,387 @@ export default function App() {
             </div>
           </div>
         ) : (
-          /* Disconnected State */
-          <div className="bg-[#111827] border border-gray-800 rounded-2xl p-8 shadow-2xl shadow-black/50 relative overflow-hidden">
-            <div className="space-y-6">
-              <div className="flex items-start space-x-4">
-                <div className="w-12 h-12 rounded-2xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center flex-shrink-0">
-                  <KeyRound className="w-6 h-6 text-purple-400" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-bold text-white">Connect your Gmail Account</h2>
-                  <p className="text-sm text-gray-400 mt-1 leading-relaxed">
-                    Authenticate securely using Google's installed app flow with PKCE on loopback (127.0.0.1). We request strictly{" "}
-                    <code className="text-xs bg-gray-900 px-1.5 py-0.5 rounded text-purple-300 border border-gray-800">
-                      gmail.readonly
-                    </code>{" "}
-                    to scan payment emails. Refresh tokens are secured in the OS Keychain and all extracted data is written to an encrypted SQLCipher database.
-                  </p>
-                </div>
-              </div>
+          /* Disconnected State (Hero Onboarding inspired by Doss Landing Page) */
+          <div className="space-y-8 py-4">
+            {/* Minimal Hero Section */}
+            <div className="text-center max-w-xl mx-auto space-y-2">
+              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white font-sans">
+                Connect Mailbox
+              </h1>
+              <p className="text-xs sm:text-sm text-zinc-400">
+                Sync receipts and subscriptions locally into encrypted storage.
+              </p>
+            </div>
 
-              {/* Status or Error Banner */}
-              {authStatus.error_message && (
-                <div className="bg-red-950/30 border border-red-500/30 rounded-xl p-4 flex items-start space-x-3 text-sm text-red-300">
-                  <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
-                  <div className="flex-1">
-                    <strong className="block font-semibold">Authentication Error</strong>
-                    <span className="text-xs text-red-300/90">{authStatus.error_message}</span>
-                  </div>
-                </div>
-              )}
-
-              {/* In Progress state */}
-              {authStatus.status === "in_progress" ? (
-                <div className="bg-purple-950/20 border border-purple-500/30 rounded-xl p-6 text-center space-y-4">
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-purple-500/10 text-purple-400 mb-2">
-                    <RefreshCw className="w-6 h-6 animate-spin text-purple-400" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-semibold text-white">Awaiting Google Authorization</h3>
-                    <p className="text-sm text-gray-400 mt-1 max-w-md mx-auto">
-                      A browser tab was launched. Log in to your Google Account and grant the read-only Gmail permission.
-                      Google will redirect to the local loopback server on <code className="text-xs bg-gray-900 px-1.5 py-0.5 rounded text-purple-300">127.0.0.1</code> to complete the handshake.
-                    </p>
-                  </div>
-
-                  {authStatus.auth_url && (
-                    <div className="pt-2">
-                      <a
-                        href={authStatus.auth_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center space-x-2 text-xs text-purple-400 hover:text-purple-300 underline font-medium"
-                      >
-                        <span>If browser didn't open automatically, click here to open consent screen</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                /* Primary Connect Button */
-                <div className="pt-2 flex flex-col sm:flex-row items-center gap-4">
-                  <button
-                    onClick={handleStartAuth}
-                    disabled={isStartingAuth}
-                    className="w-full sm:w-auto px-7 py-3.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-sm shadow-lg shadow-purple-600/25 hover:shadow-purple-600/40 transition flex items-center justify-center space-x-3 cursor-pointer disabled:opacity-50"
-                  >
-                    {isStartingAuth ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Mail className="w-4 h-4" />
-                    )}
-                    <span>Connect to Gmail</span>
-                  </button>
-
-                  <div className="text-xs text-gray-400 flex items-center space-x-2">
-                    {credentials.configured ? (
-                      <span className="flex items-center text-emerald-400">
-                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
-                        Credentials loaded ({credentials.source})
-                      </span>
-                    ) : (
-                      <span className="flex items-center text-amber-400">
-                        <AlertCircle className="w-3.5 h-3.5 mr-1" />
-                        Google credentials not configured yet
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Google Credentials Configuration Collapsible */}
-              <div className="pt-4 border-t border-gray-800/80">
+            {/* Connection Card (Doss Clean Glass Modal Style) */}
+            <div className="max-w-md mx-auto rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 sm:p-7 shadow-[0_16px_50px_rgba(0,0,0,0.5)] backdrop-blur-2xl relative overflow-hidden">
+              {/* Tab Selector */}
+              <div className="flex items-center justify-center p-1 rounded-2xl bg-white/[0.03] border border-white/[0.08] mb-5">
                 <button
                   type="button"
-                  onClick={() => setShowCredForm(!showCredForm)}
-                  className="flex items-center justify-between w-full text-xs font-medium text-gray-400 hover:text-gray-200 transition"
+                  onClick={() => setActiveLoginTab("imap")}
+                  className={`flex-1 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    activeLoginTab === "imap"
+                      ? "bg-white text-zinc-950 shadow-sm"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
                 >
-                  <span className="flex items-center space-x-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-gray-400" />
-                    <span>
-                      {credentials.configured
-                        ? `Configure / Change Google Cloud Credentials (${credentials.client_id_preview || "configured"})`
-                        : "Configure Google Cloud Client ID & Secret"}
-                    </span>
-                  </span>
-                  {showCredForm ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  App Password
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveLoginTab("oauth")}
+                  className={`flex-1 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    activeLoginTab === "oauth"
+                      ? "bg-white text-zinc-950 shadow-sm"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  Google OAuth
+                </button>
+              </div>
 
-                {showCredForm && (
-                  <form onSubmit={handleSaveCredentials} className="mt-4 p-4 rounded-xl bg-[#0b0f19] border border-gray-800 space-y-3">
-                    <p className="text-xs text-gray-400 leading-relaxed">
-                      You can drop a <code className="bg-gray-900 px-1 py-0.5 rounded text-purple-300">credentials.json</code> file into the project root or backend folder, OR paste your Desktop App OAuth credentials below to store them securely in the OS Keychain:
-                    </p>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold uppercase text-gray-400 mb-1">
-                        Client ID
-                      </label>
-                      <input
-                        type="text"
-                        value={clientIdInput}
-                        onChange={(e) => setClientIdInput(e.target.value)}
-                        placeholder="e.g. 123456789-xyz.apps.googleusercontent.com"
-                        className="w-full text-xs px-3 py-2 rounded-lg bg-gray-900 border border-gray-700 text-gray-200 focus:outline-none focus:border-purple-500 font-mono"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold uppercase text-gray-400 mb-1">
-                        Client Secret
-                      </label>
-                      <input
-                        type="password"
-                        value={clientSecretInput}
-                        onChange={(e) => setClientSecretInput(e.target.value)}
-                        placeholder="GOCSPX-..."
-                        className="w-full text-xs px-3 py-2 rounded-lg bg-gray-900 border border-gray-700 text-gray-200 focus:outline-none focus:border-purple-500 font-mono"
-                      />
-                    </div>
-
-                    {credMsg && (
-                      <p className={`text-xs ${credMsg.type === "success" ? "text-emerald-400" : "text-red-400"}`}>
-                        {credMsg.text}
-                      </p>
-                    )}
-
-                    <div className="flex items-center justify-end space-x-2 pt-2">
+              {/* TAB 1: OPTION A - UNIFIED SECURE IMAP */}
+              {activeLoginTab === "imap" && (
+                <form onSubmit={handleSaveImap} className="space-y-4">
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase text-zinc-400 mb-2 tracking-wider">
+                      Select Email Provider
+                    </label>
+                    <div className="grid grid-cols-4 gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowCredForm(false)}
-                        className="px-3 py-1.5 rounded-lg text-xs text-gray-400 hover:text-gray-200"
+                        onClick={() => setImapProvider("gmail")}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+                          imapProvider === "gmail"
+                            ? "bg-red-500/10 border-red-500/30 text-white shadow-sm"
+                            : "bg-white/[0.02] border-white/[0.06] text-zinc-400 hover:text-zinc-200"
+                        }`}
                       >
-                        Cancel
+                        <span className="w-2 h-2 rounded-full bg-red-400" />
+                        <span>Gmail</span>
                       </button>
+
                       <button
-                        type="submit"
-                        disabled={credSaving}
-                        className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition disabled:opacity-50"
+                        type="button"
+                        onClick={() => setImapProvider("outlook")}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+                          imapProvider === "outlook"
+                            ? "bg-blue-500/10 border-blue-500/30 text-white shadow-sm"
+                            : "bg-white/[0.02] border-white/[0.06] text-zinc-400 hover:text-zinc-200"
+                        }`}
                       >
-                        {credSaving ? "Saving..." : "Save to Keychain"}
+                        <span className="w-2 h-2 rounded-full bg-blue-400" />
+                        <span>Outlook</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setImapProvider("yahoo")}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+                          imapProvider === "yahoo"
+                            ? "bg-purple-500/10 border-purple-500/30 text-white shadow-sm"
+                            : "bg-white/[0.02] border-white/[0.06] text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-purple-400" />
+                        <span>Yahoo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setImapProvider("custom")}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+                          imapProvider === "custom"
+                            ? "bg-emerald-500/10 border-emerald-500/30 text-white shadow-sm"
+                            : "bg-white/[0.02] border-white/[0.06] text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                        <span>Custom</span>
                       </button>
                     </div>
-                  </form>
-                )}
-              </div>
+                  </div>
+
+                  {imapProvider === "custom" && (
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-semibold uppercase text-zinc-400 mb-1 tracking-wider">
+                          Host
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={imapServer}
+                          onChange={(e) => setImapServer(e.target.value)}
+                          placeholder="imap.domain.com"
+                          className="w-full text-xs px-3 py-2 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-blue-500 font-mono transition"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase text-zinc-400 mb-1 tracking-wider">
+                          Port
+                        </label>
+                        <input
+                          type="number"
+                          value={imapPort}
+                          onChange={(e) => setImapPort(Number(e.target.value) || 993)}
+                          placeholder="993"
+                          className="w-full text-xs px-3 py-2 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-blue-500 font-mono transition"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* App Password helper quicklinks */}
+                  <div className="text-[11px] text-zinc-400 flex items-center justify-between">
+                    <span>App Passcode:</span>
+                    <div className="flex items-center space-x-2">
+                      {imapProvider === "gmail" && (
+                        <a
+                          href="https://myaccount.google.com/apppasswords"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-blue-400 hover:underline inline-flex items-center space-x-0.5"
+                        >
+                          <span>Google Security</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </a>
+                      )}
+                      {imapProvider === "outlook" && (
+                        <a
+                          href="https://account.live.com/proofs/manage/additional"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-blue-400 hover:underline inline-flex items-center space-x-0.5"
+                        >
+                          <span>Microsoft Security</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </a>
+                      )}
+                      {imapProvider === "yahoo" && (
+                        <a
+                          href="https://login.yahoo.com/account/security"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-blue-400 hover:underline inline-flex items-center space-x-0.5"
+                        >
+                          <span>Yahoo Security</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase text-zinc-400 mb-1 tracking-wider">
+                      Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={imapEmail}
+                      onChange={(e) => setImapEmail(e.target.value)}
+                      placeholder="e.g. you@gmail.com"
+                      className="w-full text-xs px-3.5 py-2.5 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-blue-500 font-mono transition"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase text-zinc-400 mb-1 tracking-wider">
+                      16-Character App Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={imapPassword}
+                      onChange={(e) => setImapPassword(e.target.value)}
+                      placeholder="xxxx xxxx xxxx xxxx"
+                      className="w-full text-xs px-3.5 py-2.5 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-blue-500 font-mono transition"
+                    />
+                    <span className="text-[10px] text-zinc-500 mt-1 block">
+                      Read-only IMAP • Encrypted in OS Keychain
+                    </span>
+                  </div>
+
+                  {imapMsg && (
+                    <div
+                      className={`text-xs p-3 rounded-xl border flex items-center space-x-2 ${
+                        imapMsg.type === "success"
+                          ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+                          : "bg-red-500/10 border-red-500/20 text-red-400"
+                      }`}
+                    >
+                      {imapMsg.type === "success" ? (
+                        <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                      )}
+                      <span>{imapMsg.text}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={imapSaving}
+                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition shadow-sm flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {imapSaving ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5" />
+                    )}
+                    <span>{imapSaving ? "Connecting..." : "Connect"}</span>
+                  </button>
+                </form>
+              )}
+
+              {/* TAB 2: OPTION B - GOOGLE CLOUD OAUTH */}
+              {activeLoginTab === "oauth" && (
+                <div className="space-y-4">
+                  <p className="text-xs text-zinc-400">
+                    Loopback OAuth with <code className="text-xs px-1.5 py-0.5 rounded bg-white/[0.04] text-blue-400">gmail.readonly</code> scope.
+                  </p>
+
+                  {authStatus.error_message && (
+                    <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-3 text-xs text-red-400 flex items-start space-x-2">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                      <span>{authStatus.error_message}</span>
+                    </div>
+                  )}
+
+                  {authStatus.status === "in_progress" ? (
+                    <div className="rounded-2xl bg-blue-950/20 border border-blue-500/30 p-5 text-center space-y-3">
+                      <RefreshCw className="w-6 h-6 animate-spin text-blue-400 mx-auto" />
+                      <h4 className="text-sm font-semibold text-white">Awaiting Google Consent</h4>
+                      <p className="text-xs text-zinc-400">
+                        Grant read-only access in your browser.
+                      </p>
+                      {authStatus.auth_url && (
+                        <a
+                          href={authStatus.auth_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center space-x-1 text-xs text-blue-400 hover:underline font-medium"
+                        >
+                          <span>Open URL manually</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      onClick={handleStartAuth}
+                      disabled={isStartingAuth}
+                      className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition shadow-sm flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50"
+                    >
+                      {isStartingAuth ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
+                      <span>Sign in with Google</span>
+                    </button>
+                  )}
+
+                  {/* Credentials Collapsible */}
+                  <div className="pt-3 border-t border-white/[0.06]">
+                    <button
+                      type="button"
+                      onClick={() => setShowCredForm(!showCredForm)}
+                      className="w-full flex items-center justify-between text-xs text-zinc-400 hover:text-white"
+                    >
+                      <span className="flex items-center space-x-1.5">
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>
+                          {credentials.configured
+                            ? `Client ID (${credentials.client_id_preview || "configured"})`
+                            : "Configure Client ID & Secret"}
+                        </span>
+                      </span>
+                      {showCredForm ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+
+                    {showCredForm && (
+                      <form onSubmit={handleSaveCredentials} className="mt-3 space-y-2.5">
+                        <input
+                          type="text"
+                          value={clientIdInput}
+                          onChange={(e) => setClientIdInput(e.target.value)}
+                          placeholder="Client ID (123...apps.googleusercontent.com)"
+                          className="w-full text-xs px-3 py-2 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-200 font-mono"
+                        />
+                        <input
+                          type="password"
+                          value={clientSecretInput}
+                          onChange={(e) => setClientSecretInput(e.target.value)}
+                          placeholder="Client Secret (GOCSPX-...)"
+                          className="w-full text-xs px-3 py-2 rounded-xl bg-[#182132] border border-white/[0.12] text-zinc-200 font-mono"
+                        />
+                        {credMsg && (
+                          <p
+                            className={`text-[11px] ${
+                              credMsg.type === "success" ? "text-emerald-400" : "text-red-400"
+                            }`}
+                          >
+                            {credMsg.text}
+                          </p>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={credSaving}
+                          className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.1] hover:bg-white/[0.15] text-white"
+                        >
+                          {credSaving ? "Saving..." : "Save to Keychain"}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        {/* Architectural Principles Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <div className="bg-[#111827]/70 border border-gray-800/80 rounded-xl p-5">
-            <div className="w-8 h-8 rounded-lg bg-purple-500/10 flex items-center justify-center mb-3">
-              <Server className="w-4 h-4 text-purple-400" />
+        {/* Architectural Principles (3 Footnote Cards) */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+          <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+            <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center mb-2.5 border border-blue-500/20">
+              <Server className="w-3.5 h-3.5" />
             </div>
-            <h3 className="text-sm font-semibold text-white mb-1">In-Memory Parsing Only</h3>
-            <p className="text-xs text-gray-400 leading-relaxed">
-              Email bodies are parsed strictly in RAM and deleted immediately. Only extracted financial fields and message IDs are kept.
+            <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
+              In-Memory Parsing
+            </h3>
+            <p className="text-xs text-zinc-400">
+              Decoded in RAM; email bodies deleted immediately after parsing.
             </p>
           </div>
 
-          <div className="bg-[#111827]/70 border border-gray-800/80 rounded-xl p-5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center mb-3">
-              <Database className="w-4 h-4 text-emerald-400" />
+          <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+            <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center mb-2.5 border border-indigo-500/20">
+              <Database className="w-3.5 h-3.5" />
             </div>
-            <h3 className="text-sm font-semibold text-white mb-1">SQLCipher Encrypted DB</h3>
-            <p className="text-xs text-gray-400 leading-relaxed">
-              Full AES-256 database encryption at rest. The 256-bit database key is created and guarded by the OS Credential Manager.
+            <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
+              SQLCipher Encrypted
+            </h3>
+            <p className="text-xs text-zinc-400">
+              AES-256 local database with key secured in OS Keychain.
             </p>
           </div>
 
-          <div className="bg-[#111827]/70 border border-gray-800/80 rounded-xl p-5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500/10 flex items-center justify-center mb-3">
-              <ShieldCheck className="w-4 h-4 text-indigo-400" />
+          <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+            <div className="w-7 h-7 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center mb-2.5 border border-purple-500/20">
+              <ShieldCheck className="w-3.5 h-3.5" />
             </div>
-            <h3 className="text-sm font-semibold text-white mb-1">Smart Deduplication</h3>
-            <p className="text-xs text-gray-400 leading-relaxed">
-              Bank alerts and merchant receipts for the same transaction are merged on reference ID or amount/date/merchant similarity.
+            <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
+              100% Localhost
+            </h3>
+            <p className="text-xs text-zinc-400">
+              Binds to 127.0.0.1. Zero external telemetry or third-party servers.
             </p>
           </div>
         </div>
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-gray-800/80 py-6 text-center text-xs text-gray-500">
-        <p>Local-First Payment Email Dashboard &bull; Phase 3: Layered Parser Engine & Deduplication</p>
+      <footer className="border-t border-white/[0.06] py-5 text-center text-xs text-zinc-500">
+        <p>EmailAgent &bull; Local-First Personal Finance</p>
       </footer>
     </div>
   );

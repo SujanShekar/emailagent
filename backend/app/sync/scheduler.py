@@ -3,6 +3,7 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.auth.keychain import get_imap_credentials, get_refresh_token
 from app.sync.sync_engine import sync_engine
 
 logger = logging.getLogger(__name__)
@@ -12,10 +13,14 @@ POLL_INTERVAL_MINUTES = 10
 
 
 async def scheduled_poll_job():
-    """Periodic job executed every 10 minutes to poll Gmail for new emails."""
-    logger.info("Executing scheduled 10-minute Gmail incremental sync job...")
+    """Periodic job executed every 10 minutes to poll for new emails via IMAP or Gmail API."""
+    logger.info("Executing scheduled 10-minute incremental sync job...")
     try:
-        await sync_engine.run_incremental_poll()
+        _, imap_user, _, _, _, _ = get_imap_credentials()
+        if imap_user:
+            await sync_engine.run_imap_sync()
+        elif get_refresh_token():
+            await sync_engine.run_incremental_poll()
     except Exception as e:
         logger.exception(f"Scheduled sync job failed: {e}")
     finally:

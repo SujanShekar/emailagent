@@ -20,7 +20,7 @@ class ParseStatsResponse(BaseModel):
 async def get_parse_stats():
     with get_db() as conn:
         total = conn.execute("SELECT count(*) FROM candidate_emails;").fetchone()[0]
-        pending = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('PENDING', 'pending');").fetchone()[0]
+        pending = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('PENDING', 'pending', 'ERROR', 'error');").fetchone()[0]
         completed = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('COMPLETED', 'completed', 'processed', 'ignored');").fetchone()[0]
         tx_count = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
     return ParseStatsResponse(
@@ -38,14 +38,14 @@ async def trigger_parsing_batch(background_tasks: BackgroundTasks, batch_size: i
 
 
 @router.get("/transactions")
-async def list_transactions(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+async def list_transactions(limit: int = 200, offset: int = 0) -> Dict[str, Any]:
     with get_db() as conn:
         total = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
         rows = conn.execute(
             """
             SELECT t.id, t.amount, t.currency, t.direction, t.category,
-                   t.date, t.payment_method, t.reference_id, t.confidence,
-                   t.verified, m.normalized_name AS merchant_name
+                   t.date, t.payment_method, t.reference_id, t.sender_email,
+                   t.subject, t.confidence, t.verified, m.normalized_name AS merchant_name
             FROM transactions t
             LEFT JOIN merchants m ON t.merchant_id = m.id
             ORDER BY t.date DESC, t.created_at DESC
@@ -64,6 +64,8 @@ async def list_transactions(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
                 "date": r["date"],
                 "payment_method": r["payment_method"],
                 "reference_id": r["reference_id"],
+                "sender_email": r["sender_email"] or "unknown@sender",
+                "subject": r["subject"] or "No Subject",
                 "confidence": r["confidence"],
                 "verified": bool(r["verified"]),
             }

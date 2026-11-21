@@ -12,6 +12,11 @@ REFRESH_TOKEN_KEY = "refresh_token"
 CLIENT_ID_KEY = "google_client_id"
 CLIENT_SECRET_KEY = "google_client_secret"
 USER_EMAIL_KEY = "user_email"
+IMAP_PROVIDER_KEY = "imap_provider"
+IMAP_USER_KEY = "imap_user"
+IMAP_PASSWORD_KEY = "imap_password"
+IMAP_SERVER_KEY = "imap_server"
+IMAP_PORT_KEY = "imap_port"
 
 
 def save_refresh_token(refresh_token: str) -> None:
@@ -76,6 +81,61 @@ def delete_client_credentials() -> None:
         keyring.delete_password(settings.KEYRING_SERVICE_NAME, CLIENT_SECRET_KEY)
     except Exception:
         pass
+
+
+def save_imap_credentials(provider: str, email: str, password: str, server: Optional[str] = None, port: int = 993) -> None:
+    """Save IMAP credentials securely in the OS keychain."""
+    keyring.set_password(settings.KEYRING_SERVICE_NAME, IMAP_PROVIDER_KEY, provider)
+    keyring.set_password(settings.KEYRING_SERVICE_NAME, IMAP_USER_KEY, email)
+    keyring.set_password(settings.KEYRING_SERVICE_NAME, IMAP_PASSWORD_KEY, password)
+    if server:
+        keyring.set_password(settings.KEYRING_SERVICE_NAME, IMAP_SERVER_KEY, server)
+    keyring.set_password(settings.KEYRING_SERVICE_NAME, IMAP_PORT_KEY, str(port))
+    save_user_email(email)
+    logger.info(f"Securely stored {provider} IMAP credentials in OS keychain.")
+
+
+def get_imap_credentials() -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], int, Optional[str]]:
+    """
+    Resolve IMAP credentials from:
+    1. Settings / Environment variables (.env)
+    2. OS Keychain
+    Returns: (provider, email, password, server, port, source)
+    """
+    # 1. Check settings / .env
+    if settings.IMAP_USER and settings.IMAP_PASSWORD:
+        return (
+            settings.IMAP_PROVIDER or "gmail",
+            settings.IMAP_USER,
+            settings.IMAP_PASSWORD,
+            settings.IMAP_SERVER,
+            settings.IMAP_PORT,
+            "env",
+        )
+
+    # 2. Check OS Keychain
+    try:
+        user = keyring.get_password(settings.KEYRING_SERVICE_NAME, IMAP_USER_KEY)
+        pwd = keyring.get_password(settings.KEYRING_SERVICE_NAME, IMAP_PASSWORD_KEY)
+        prov = keyring.get_password(settings.KEYRING_SERVICE_NAME, IMAP_PROVIDER_KEY) or "gmail"
+        srv = keyring.get_password(settings.KEYRING_SERVICE_NAME, IMAP_SERVER_KEY)
+        port_str = keyring.get_password(settings.KEYRING_SERVICE_NAME, IMAP_PORT_KEY) or "993"
+        port = int(port_str) if port_str.isdigit() else 993
+        if user and pwd:
+            return prov, user, pwd, srv, port, "keychain"
+    except Exception as e:
+        logger.warning(f"Error reading IMAP credentials from keychain: {e}")
+
+    return None, None, None, None, 993, None
+
+
+def delete_imap_credentials() -> None:
+    """Delete IMAP credentials from the OS keychain."""
+    for key in (IMAP_PROVIDER_KEY, IMAP_USER_KEY, IMAP_PASSWORD_KEY, IMAP_SERVER_KEY, IMAP_PORT_KEY):
+        try:
+            keyring.delete_password(settings.KEYRING_SERVICE_NAME, key)
+        except Exception:
+            pass
 
 
 def _find_credentials_file() -> Optional[Path]:

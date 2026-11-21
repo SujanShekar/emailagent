@@ -40,10 +40,17 @@ async def get_sync_status():
 async def trigger_sync(background_tasks: BackgroundTasks):
     """
     Manually trigger sync.
-    If backfill has never completed, runs backfill; otherwise runs incremental history poll.
+    If IMAP configured, runs IMAP sync; otherwise runs Gmail OAuth backfill/polling.
     """
+    from app.auth.keychain import get_imap_credentials
+    _, imap_user, _, _, _, _ = get_imap_credentials()
+
+    if imap_user:
+        background_tasks.add_task(sync_engine.run_imap_sync)
+        return {"message": "Started IMAP mailbox sync in background."}
+
     if not get_refresh_token():
-        raise HTTPException(status_code=400, detail="Cannot sync: Gmail account is not connected.")
+        raise HTTPException(status_code=400, detail="Cannot sync: No email account connected (OAuth or IMAP).")
 
     status = sync_engine.get_status()
     if status["activity"] in ("backfilling", "polling"):

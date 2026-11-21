@@ -4,10 +4,11 @@ import logging
 from typing import Any, Dict, List, Optional
 import httpx
 
-from app.auth.keychain import get_refresh_token
+from app.auth.keychain import get_refresh_token, get_imap_credentials
 from app.db.connection import get_db
 from app.db.schema import record_audit
 from app.sync.gmail_client import GmailAuthRequiredError, GmailClient
+from app.sync.imap_client import ImapClient
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +48,16 @@ class SyncEngine:
 
             total_candidates = conn.execute("SELECT count(*) FROM candidate_emails;").fetchone()[0]
 
-        has_auth = get_refresh_token() is not None
+        prov, imap_user, _, _, _, _ = get_imap_credentials()
+        has_imap = bool(imap_user)
+        has_oauth = get_refresh_token() is not None
+        has_auth = has_imap or has_oauth
+        auth_mode = "imap" if has_imap else ("oauth" if has_oauth else "none")
 
         return {
             "authenticated": has_auth,
+            "auth_mode": auth_mode,
+            "provider": prov if has_imap else "gmail",
             "activity": self.activity,
             "progress_message": self.progress_message,
             "backfill_status": row["backfill_status"] if row else "not_started",
@@ -61,6 +68,68 @@ class SyncEngine:
             "last_error": self.last_error or (row["last_error"] if row else None),
             "next_poll_at": self.next_poll_at.isoformat() if self.next_poll_at else None,
         }
+
+    async def run_imap_sync(self) -> int:
+        """Sync candidate payment emails using unified IMAP (Gmail, Outlook, Yahoo)."""
+        prov, user, pwd, srv, port, _ = get_imap_credentials()
+        if not user or not pwd:
+            logger.info("IMAP sync skipped: No IMAP credentials found.")
+            return 0
+
+        async with self.lock:
+            self.activity = "backfilling"
+            self.progress_message = f"Scanning {prov.capitalize()} mailbox via secure IMAP..."
+            self.last_error = None
+
+            try:
+                with get_db() as conn:
+                    conn.execute("UPDATE sync_state SET backfill_status = 'running', last_error = NULL WHERE id = 1;")
+
+                client = ImapClient(provider=prov, username=user, password=pwd, server=srv, port=port)
+                message_ids = await asyncio.to_thread(client.search_candidate_message_ids, 250)
+
+                new_count = 0
+                with get_db() as conn:
+                    for m_id in message_ids:
+                        cur = conn.execute(
+                            """
+                            INSERT OR IGNORE INTO candidate_emails (message_id, thread_id, status)
+                            VALUES (?, ?, 'PENDING');
+                            """,
+                            (f"imap_{m_id}", f"thread_{m_id}"),
+                        )
+                        if cur.rowcount > 0:
+                            new_count += 1
+
+                now_iso = datetime.now(timezone.utc).isoformat()
+                with get_db() as conn:
+                    total_count = conn.execute("SELECT count(*) FROM candidate_emails;").fetchone()[0]
+                    conn.execute(
+                        """
+                        UPDATE sync_state
+                        SET last_synced_at = ?,
+                            backfill_status = 'completed',
+                            candidate_count = ?,
+                            last_error = NULL,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = 1;
+                        """,
+                        (now_iso, total_count),
+                    )
+
+                self.activity = "idle"
+                self.progress_message = f"IMAP sync complete. Discovered {new_count} new candidate emails ({total_count} total)."
+                record_audit("sync", f"IMAP sync completed ({prov}). Found {new_count} new emails.")
+                return new_count
+
+            except Exception as e:
+                logger.exception("Error during IMAP sync")
+                self.activity = "error"
+                self.last_error = f"IMAP sync failed: {str(e)}"
+                self.progress_message = f"Error during IMAP sync: {str(e)}"
+                with get_db() as conn:
+                    conn.execute("UPDATE sync_state SET backfill_status = 'failed', last_error = ? WHERE id = 1;", (str(e),))
+                return 0
 
     async def run_backfill(self, max_pages: int = 15) -> int:
         """

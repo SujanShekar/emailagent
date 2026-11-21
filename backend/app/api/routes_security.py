@@ -3,7 +3,12 @@ from pathlib import Path
 import shutil
 from fastapi import APIRouter, HTTPException
 
-from app.auth.keychain import delete_refresh_token, delete_user_email, delete_client_credentials
+from app.auth.keychain import (
+    delete_client_credentials,
+    delete_imap_credentials,
+    delete_refresh_token,
+    delete_user_email,
+)
 from app.auth.oauth import disconnect_gmail
 from app.config import settings
 from app.db.connection import get_db_path
@@ -21,6 +26,7 @@ async def wipe_all_data():
     delete_refresh_token()
     delete_user_email()
     delete_client_credentials()
+    delete_imap_credentials()
     delete_db_key()
 
     # Delete SQLite main database, WAL, and shared-memory files

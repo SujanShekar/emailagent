@@ -194,5 +194,9 @@ Below is the deep comparative analysis of each core subsystem across the codebas
   - Parser test suite passes 100% across all fixtures (`Spotify`, `Uber`, `Swiggy`, and generic fallback).
 * **Frontend Health & Verification:**
   - React + Vite + TypeScript application builds cleanly with zero errors (`tsc -b && vite build`).
-  - All API calls route through the secured `apiFetch` layer.
-  - UI provides complete transparency over OAuth connection state, live sync progress, transaction breakdown, and candidate message counts.
+  - All API calls route through the secured `apiFetch` layer with `X-Requested-With: EmailAgent`.
+  - Minimalist, Doss-inspired high-contrast UI:
+    - Zero verbose marketing copy; direct, punchy labels.
+    - Unified Option A (IMAP App Password across Gmail, Outlook, Yahoo, Custom) + Option B (Google OAuth PKCE).
+    - Custom Ledger views: Raw Stream, Group by Sender Email, and Group by Merchant Header with accordion totals.
+    - 4 core metric cards with squircle icons, real-time candidate queue, and instant search.

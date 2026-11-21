@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     GMAIL_SCOPE: str = "https://www.googleapis.com/auth/gmail.readonly"
     KEYRING_SERVICE_NAME: str = "payment_dashboard_gmail"
 
+    # Multi-Provider IMAP Settings (Option A)
+    # Provider: 'gmail', 'outlook', 'yahoo', or 'custom'
+    IMAP_PROVIDER: str = "gmail"
+    IMAP_SERVER: str | None = None
+    IMAP_PORT: int = 993
+    IMAP_USER: str | None = None
+    IMAP_PASSWORD: str | None = None
+
     # Base paths
     BASE_DIR: Path = Path(__file__).resolve().parent.parent
     PROJECT_ROOT: Path = BASE_DIR.parent

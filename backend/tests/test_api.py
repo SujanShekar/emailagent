@@ -12,7 +12,7 @@ class TestAPIAndDB(unittest.TestCase):
         init_db()
 
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = TestClient(app, headers={"X-Requested-With": "EmailAgent"})
 
     def test_health_check(self):
         response = self.client.get("/api/health")

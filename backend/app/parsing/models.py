@@ -17,6 +17,10 @@ class EmailContext:
     html_content: str
     auth_results: str = ""
     is_verified: bool = True
+    attachment_names: List[str] = field(default_factory=list)
+    has_pdf_attachment: bool = False
+    pdf_text_extracted: bool = False
+    requires_ocr: bool = False
     _soup: Optional[BeautifulSoup] = None
 
     @property
@@ -42,5 +46,7 @@ class ParsedTransaction:
     category: Optional[str] = None
     reference_id: Optional[str] = None
     payment_method: Optional[str] = None
+    sender_email: Optional[str] = None
+    subject: Optional[str] = None
     verified: int = 1  # 1 = verified, 0 = unverified (SPF/DKIM fail)
     parser_name: str = "generic"

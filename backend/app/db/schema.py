@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS transactions (
     payment_method TEXT,
     reference_id TEXT,
     source_message_id TEXT UNIQUE,
+    sender_email TEXT,
+    subject TEXT,
     confidence REAL DEFAULT 1.0,
     verified INTEGER DEFAULT 1,
     user_edited INTEGER DEFAULT 0,
@@ -104,6 +106,13 @@ def init_db() -> None:
     """Initialize database tables and default state if not already initialized."""
     with get_db() as conn:
         conn.executescript(CREATE_TABLES_SQL)
+
+        # Ensure sender_email and subject columns exist in transactions
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(transactions);").fetchall()]
+        if "sender_email" not in cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN sender_email TEXT;")
+        if "subject" not in cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN subject TEXT;")
 
         # Migrate candidate_emails schema if it still has old CHECK constraint
         try:

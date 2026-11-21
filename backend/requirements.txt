@@ -141,3 +141,6 @@ zipp==4.1.1
 # The following packages are considered to be unsafe in a requirements file:
 # pip
 # setuptools
+
+pypdf==7.1.1
+    # via -r backend/requirements.in

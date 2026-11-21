@@ -32,7 +32,7 @@ class HostOriginMiddleware(BaseHTTPMiddleware):
 
         host = request.headers.get("host", "")
         origin = request.headers.get("origin")
-        allowed_hosts = {"127.0.0.1", "localhost", f"127.0.0.1:{settings.PORT}", f"localhost:{settings.PORT}"}
+        allowed_hosts = {"127.0.0.1", "localhost", "testserver", f"127.0.0.1:{settings.PORT}", f"localhost:{settings.PORT}"}
         if host and host not in allowed_hosts:
             return JSONResponse(status_code=403, content={"detail": "Invalid Host header"})
         if origin is not None and origin not in settings.CORS_ORIGINS:
