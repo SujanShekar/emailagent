@@ -7,9 +7,11 @@ import sqlcipher3
 
 from app.db.connection import get_db
 from app.db.schema import record_audit
+from app.parsing.bank_balance_extractor import bank_balance_extractor
 from app.parsing.deduplicator import check_and_handle_duplicate
 from app.parsing.generic_extractor import generic_extractor
-from app.parsing.models import EmailContext, ParsedTransaction
+from app.parsing.models import BankAccountBalance, EmailContext, MutualFundHolding, ParsedTransaction
+from app.parsing.mutual_fund_extractor import mutual_fund_extractor
 from app.parsing.normalizer import normalize_raw_email
 # Import templates so they register into registry
 import app.parsing.templates
@@ -69,6 +71,32 @@ def parse_email_message(raw_content: Union[bytes, str, EmailContext], message_id
         del ctx
 
     return parsed_tx
+
+
+def parse_financial_document(raw_content: Union[bytes, str, EmailContext], message_id: str = "") -> Dict[str, object]:
+    """
+    Unified in-memory parser for text, HTML, PDF, Excel/CSV, and image emails.
+    Extracts:
+      - bank_balances: List[BankAccountBalance] (multi-account / multi-bank + reconciliation)
+      - mutual_funds: List[MutualFundHolding] (liquid assets & other mutual fund valuations)
+      - transaction: Optional[ParsedTransaction] (standard receipt/payment fallback)
+      - requires_ocr: bool
+    Discards raw content from memory immediately after parsing.
+    """
+    ctx = raw_content if isinstance(raw_content, EmailContext) else normalize_raw_email(raw_content, message_id=message_id)
+    try:
+        bank_balances = bank_balance_extractor.parse(ctx)
+        mutual_funds = mutual_fund_extractor.parse(ctx)
+        tx = parse_email_message(ctx, message_id=ctx.message_id) if (not bank_balances and not mutual_funds) else None
+        return {
+            "bank_balances": bank_balances,
+            "mutual_funds": mutual_funds,
+            "transaction": tx,
+            "requires_ocr": ctx.requires_ocr,
+            "attachments": list(ctx.attachment_names),
+        }
+    finally:
+        del ctx
 
 
 def save_transaction_to_db(conn: sqlcipher3.Connection, tx: ParsedTransaction) -> Optional[str]:

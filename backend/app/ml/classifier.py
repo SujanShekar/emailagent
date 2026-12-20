@@ -7,9 +7,10 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
+from app.config import settings
 from app.db.connection import get_db
 
-MODEL_DIR = Path(__file__).resolve().parent.parent / "data" / "ml"
+MODEL_DIR = settings.BASE_DIR / "data" / "ml"
 MODEL_PATH = MODEL_DIR / "classifier.joblib"
 
 
@@ -55,7 +56,15 @@ def train_model() -> Dict[str, Any]:
     )
     pipe.fit(X, y)
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(MODEL_DIR, 0o700)
+    except Exception:
+        pass
     joblib.dump(pipe, MODEL_PATH)
+    try:
+        os.chmod(MODEL_PATH, 0o600)
+    except Exception:
+        pass
     return {"status": "trained", "samples": len(data), "classes": sorted(set(y))}
 
 

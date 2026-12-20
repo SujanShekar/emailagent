@@ -1,6 +1,6 @@
 import asyncio
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel
 
 from app.auth.keychain import get_refresh_token
@@ -79,7 +79,10 @@ async def trigger_backfill(background_tasks: BackgroundTasks):
 
 
 @router.get("/candidates")
-async def get_candidate_messages(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+async def get_candidate_messages(
+    limit: int = Query(default=50, ge=1, le=500, description="Max candidate messages (1-500)"),
+    offset: int = Query(default=0, ge=0, description="Offset for pagination"),
+) -> Dict[str, Any]:
     """Retrieve list of candidate payment emails discovered so far."""
     with get_db() as conn:
         total = conn.execute("SELECT count(*) FROM candidate_emails;").fetchone()[0]

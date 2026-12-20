@@ -56,6 +56,18 @@ class TestAPIAndDB(unittest.TestCase):
             for req in required:
                 self.assertIn(req, tables, f"Table {req} must exist in encrypted DB")
 
+    def test_csrf_header_protection(self):
+        # Without X-Requested-With header, internal /api routes must be blocked with 403
+        unprotected_client = TestClient(app)
+        response = unprotected_client.get("/api/parse/stats")
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("Forbidden", response.json()["detail"])
+
+    def test_query_param_validation_bounds(self):
+        # Exceeding max limit (le=1000) must be rejected with 422
+        response = self.client.get("/api/parse/transactions?limit=5000")
+        self.assertEqual(response.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

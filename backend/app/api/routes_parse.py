@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, BackgroundTasks, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from app.db.connection import get_db
 from app.parsing.pipeline import process_queued_candidate_emails
@@ -14,6 +14,10 @@ class ParseStatsResponse(BaseModel):
     completed_count: int
     total_candidates: int
     transactions_count: int
+
+
+class CategoryUpdateRequest(BaseModel):
+    category: str = Field(..., min_length=1, max_length=60, description="Category name (max 60 chars)")
 
 
 @router.get("/stats", response_model=ParseStatsResponse)
@@ -32,13 +36,19 @@ async def get_parse_stats():
 
 
 @router.post("/process")
-async def trigger_parsing_batch(background_tasks: BackgroundTasks, batch_size: int = 50):
+async def trigger_parsing_batch(
+    background_tasks: BackgroundTasks,
+    batch_size: int = Query(default=50, ge=1, le=250, description="Batch size (1-250)"),
+):
     background_tasks.add_task(process_queued_candidate_emails, batch_size=batch_size)
     return {"message": f"Started processing batch of up to {batch_size} queued emails."}
 
 
 @router.get("/transactions")
-async def list_transactions(limit: int = 200, offset: int = 0) -> Dict[str, Any]:
+async def list_transactions(
+    limit: int = Query(default=200, ge=1, le=1000, description="Max items to return (1-1000)"),
+    offset: int = Query(default=0, ge=0, description="Offset for pagination"),
+) -> Dict[str, Any]:
     with get_db() as conn:
         total = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
         rows = conn.execute(
@@ -75,10 +85,10 @@ async def list_transactions(limit: int = 200, offset: int = 0) -> Dict[str, Any]
 
 
 @router.patch("/transactions/{tx_id}/category")
-async def update_category(tx_id: str, payload: dict, background_tasks: BackgroundTasks):
-    new_cat = payload.get("category")
+async def update_category(tx_id: str, payload: CategoryUpdateRequest, background_tasks: BackgroundTasks):
+    new_cat = payload.category.strip()
     if not new_cat:
-        raise HTTPException(status_code=400, detail="category required")
+        raise HTTPException(status_code=400, detail="Category cannot be empty.")
     with get_db() as conn:
         row = conn.execute("SELECT category FROM transactions WHERE id=?", (tx_id,)).fetchone()
         if not row:

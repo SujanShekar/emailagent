@@ -4,11 +4,13 @@ from email.utils import parseaddr
 import email
 import io
 import logging
-from typing import Optional, Union
+from typing import List, Optional, Union
 from bs4 import BeautifulSoup
 from dateutil import parser as date_parser
 
+from app.parsing.image_parser import IMAGE_EXTENSIONS, extract_image_text_in_memory
 from app.parsing.models import EmailContext
+from app.parsing.spreadsheet_parser import extract_spreadsheet_in_memory
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +20,8 @@ MAX_BODY_SIZE = 5 * 1024 * 1024
 MAX_PDF_SIZE = 10 * 1024 * 1024
 # Security: Cap PDF page extraction at 15 pages to prevent decompression bombs / CPU spikes
 MAX_PDF_PAGES = 15
+
+SPREADSHEET_EXTENSIONS = (".xlsx", ".xlsm", ".xls", ".csv")
 
 
 def parse_email_date(date_str: Optional[str]) -> Optional[str]:
@@ -66,10 +70,33 @@ def extract_pdf_text_in_memory(pdf_bytes: bytes, max_pages: int = MAX_PDF_PAGES)
         return ""
 
 
+def _get_part_bytes(part) -> Optional[bytes]:
+    """Safely extract raw attachment bytes strictly in memory."""
+    try:
+        payload = part.get_content()
+        if isinstance(payload, bytes):
+            return payload
+        if isinstance(payload, str):
+            return payload.encode("utf-8", errors="replace")
+    except Exception:
+        pass
+    try:
+        raw = part.get_payload(decode=True)
+        if isinstance(raw, bytes):
+            return raw
+    except Exception:
+        pass
+    return None
+
+
 def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") -> EmailContext:
     """
     Parse an RFC 2822 email in memory into a normalized EmailContext.
-    Includes in-memory extraction of digital PDF attachments.
+    Includes in-memory extraction of:
+      - Plain text & HTML bodies
+      - Digital PDF attachments (pypdf)
+      - Excel (.xlsx, .xlsm, .xls) & CSV spreadsheets (openpyxl / xlrd / csv)
+      - Image attachments (Pillow + local offline Tesseract OCR when available)
     Does not persist raw bytes or bodies to disk.
     """
     if isinstance(raw_content, str):
@@ -97,42 +124,44 @@ def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") ->
     if "spf=fail" in auth_results or "dkim=fail" in auth_results or received_spf.startswith("fail"):
         is_verified = False
 
-    # 2. Extract Body and PDF Attachments in Memory
-    text_parts = []
-    html_parts = []
-    attachment_names = []
+    # 2. Extract Body and Supported Attachments in Memory
+    text_parts: List[str] = []
+    html_parts: List[str] = []
+    attachment_names: List[str] = []
+    extracted_tables: List[List[List[str]]] = []
     has_pdf_attachment = False
     pdf_text_extracted = False
+    has_spreadsheet_attachment = False
+    spreadsheet_extracted = False
+    has_image_attachment = False
+    image_text_extracted = False
     requires_ocr = False
 
     def process_part(part):
-        nonlocal has_pdf_attachment, pdf_text_extracted, requires_ocr
+        nonlocal has_pdf_attachment, pdf_text_extracted, has_spreadsheet_attachment, spreadsheet_extracted, has_image_attachment, image_text_extracted, requires_ocr
         content_type = part.get_content_type().lower()
         content_disposition = str(part.get("Content-Disposition", "")).lower()
         filename = part.get_filename() or ""
-        
+        fname_lower = filename.lower()
+
         is_attachment = "attachment" in content_disposition or bool(filename)
 
         if is_attachment:
             if filename:
                 attachment_names.append(filename)
 
-            is_pdf = content_type == "application/pdf" or filename.lower().endswith(".pdf")
+            is_pdf = content_type == "application/pdf" or fname_lower.endswith(".pdf")
+            is_spreadsheet = (
+                fname_lower.endswith(SPREADSHEET_EXTENSIONS)
+                or "spreadsheetml" in content_type
+                or "ms-excel" in content_type
+                or content_type == "text/csv"
+            )
+            is_image = content_type.startswith("image/") or fname_lower.endswith(IMAGE_EXTENSIONS)
+
             if is_pdf:
                 has_pdf_attachment = True
-                raw_payload = None
-                try:
-                    payload = part.get_content()
-                    if isinstance(payload, bytes):
-                        raw_payload = payload
-                except Exception:
-                    pass
-                if raw_payload is None:
-                    try:
-                        raw_payload = part.get_payload(decode=True)
-                    except Exception:
-                        pass
-
+                raw_payload = _get_part_bytes(part)
                 if raw_payload:
                     pdf_text = extract_pdf_text_in_memory(raw_payload)
                     if pdf_text.strip():
@@ -140,9 +169,40 @@ def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") ->
                         clean_fname = filename or "attachment.pdf"
                         text_parts.append(f"\n--- ATTACHED PDF ({clean_fname}) ---\n" + pdf_text[:MAX_BODY_SIZE])
                     else:
-                        # Attachment exists but has no selectable text stream (scanned image)
                         requires_ocr = True
                         text_parts.append(f"\n[Attached PDF: {filename or 'invoice.pdf'} - Scanned image / No text layer]")
+                return
+
+            if is_spreadsheet:
+                has_spreadsheet_attachment = True
+                raw_payload = _get_part_bytes(part)
+                if raw_payload:
+                    tables, sheet_text = extract_spreadsheet_in_memory(
+                        raw_payload,
+                        filename=filename,
+                        content_type=content_type,
+                    )
+                    if tables:
+                        spreadsheet_extracted = True
+                        extracted_tables.extend(tables)
+                        clean_fname = filename or "spreadsheet"
+                        text_parts.append(f"\n--- ATTACHED SPREADSHEET ({clean_fname}) ---\n" + sheet_text[:MAX_BODY_SIZE])
+                return
+
+            if is_image:
+                has_image_attachment = True
+                raw_payload = _get_part_bytes(part)
+                if raw_payload:
+                    img_text, needs_ocr = extract_image_text_in_memory(raw_payload, filename=filename)
+                    if img_text:
+                        image_text_extracted = True
+                        clean_fname = filename or "image"
+                        text_parts.append(f"\n--- ATTACHED IMAGE ({clean_fname}) ---\n" + img_text[:MAX_BODY_SIZE])
+                    elif needs_ocr:
+                        requires_ocr = True
+                        text_parts.append(f"\n[Attached Image: {filename or 'receipt.png'} - Requires local OCR]")
+                return
+
             return
 
         # Normal text / html body parts
@@ -169,7 +229,6 @@ def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") ->
     if not full_text and full_html:
         try:
             soup = BeautifulSoup(full_html, "html.parser")
-            # Remove scripts and styles
             for elem in soup(["script", "style", "noscript"]):
                 elem.extract()
             full_text = soup.get_text(separator="\n", strip=True)
@@ -188,7 +247,12 @@ def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") ->
         auth_results=auth_results,
         is_verified=is_verified,
         attachment_names=attachment_names,
+        tables=extracted_tables,
         has_pdf_attachment=has_pdf_attachment,
         pdf_text_extracted=pdf_text_extracted,
+        has_spreadsheet_attachment=has_spreadsheet_attachment,
+        spreadsheet_extracted=spreadsheet_extracted,
+        has_image_attachment=has_image_attachment,
+        image_text_extracted=image_text_extracted,
         requires_ocr=requires_ocr,
     )

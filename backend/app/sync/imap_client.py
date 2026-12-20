@@ -23,6 +23,13 @@ FINANCIAL_SEARCH_KEYWORDS = [
     "order",
     "subscription",
     "bill",
+    "balance",
+    "statement",
+    "mutual fund",
+    "valuation",
+    "portfolio",
+    "liquid",
+    "closing",
 ]
 
 
