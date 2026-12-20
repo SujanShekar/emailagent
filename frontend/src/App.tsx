@@ -24,6 +24,9 @@ import {
   Landmark,
   TrendingUp,
   AlertTriangle,
+  LayoutDashboard,
+  History,
+  X,
 } from "lucide-react";
 
 interface AuthStatus {
@@ -221,9 +224,20 @@ export default function App() {
 
   const [candidates, setCandidates] = useState<CandidateMessage[]>([]);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
-  const [activeView, setActiveView] = useState<"transactions" | "balances" | "mutual_funds">("transactions");
+  const [activeView, setActiveView] = useState<"overview" | "balances" | "mutual_funds" | "transactions">("overview");
   const [bankBalances, setBankBalances] = useState<BankBalancesResponse | null>(null);
   const [mutualFunds, setMutualFunds] = useState<MutualFundsResponse | null>(null);
+  const [balanceSearch, setBalanceSearch] = useState("");
+  const [selectedBankFilter, setSelectedBankFilter] = useState<string>("ALL");
+  const [onlyMismatches, setOnlyMismatches] = useState(false);
+  const [selectedAccountHistory, setSelectedAccountHistory] = useState<{
+    account: string;
+    bank_name: string;
+    items: BankBalanceItem[];
+    loading: boolean;
+  } | null>(null);
+  const [mfSearch, setMfSearch] = useState("");
+  const [selectedMfCategory, setSelectedMfCategory] = useState<string>("ALL");
   const [filterMode, setFilterMode] = useState<"raw" | "by_email" | "by_header">("raw");
   const [searchQuery, setSearchQuery] = useState("");
   const [startDate, setStartDate] = useState("");
@@ -445,6 +459,67 @@ export default function App() {
     }
   };
 
+  const fetchAccountHistory = async (account: string, bankName: string) => {
+    if (
+      selectedAccountHistory &&
+      selectedAccountHistory.account === account &&
+      selectedAccountHistory.bank_name === bankName
+    ) {
+      setSelectedAccountHistory(null);
+      return;
+    }
+    setSelectedAccountHistory({ account, bank_name: bankName, items: [], loading: true });
+    try {
+      const params = new URLSearchParams({ account, bank_name: bankName });
+      const res = await apiFetch(`/api/finance/balances/history?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        setSelectedAccountHistory({
+          account,
+          bank_name: bankName,
+          items: data.items || [],
+          loading: false,
+        });
+      } else {
+        setSelectedAccountHistory((prev) => (prev ? { ...prev, loading: false } : null));
+      }
+    } catch {
+      setSelectedAccountHistory((prev) => (prev ? { ...prev, loading: false } : null));
+    }
+  };
+
+  const filteredBalances = useMemo(() => {
+    const items = bankBalances?.items || [];
+    const q = balanceSearch.trim().toLowerCase();
+    return items.filter((b) => {
+      if (selectedBankFilter !== "ALL" && b.bank_name !== selectedBankFilter) return false;
+      if (onlyMismatches && !b.mismatch) return false;
+      if (!q) return true;
+      return (
+        b.bank_name.toLowerCase().includes(q) ||
+        b.account_number.toLowerCase().includes(q) ||
+        (b.account_type || "").toLowerCase().includes(q) ||
+        (b.source_file || "").toLowerCase().includes(q)
+      );
+    });
+  }, [bankBalances, balanceSearch, selectedBankFilter, onlyMismatches]);
+
+  const filteredMutualFunds = useMemo(() => {
+    const items = mutualFunds?.items || [];
+    const q = mfSearch.trim().toLowerCase();
+    return items.filter((h) => {
+      if (selectedMfCategory !== "ALL" && h.category !== selectedMfCategory) return false;
+      if (!q) return true;
+      return (
+        h.fund_name.toLowerCase().includes(q) ||
+        (h.amc_name || "").toLowerCase().includes(q) ||
+        (h.folio_number || "").toLowerCase().includes(q) ||
+        h.category.toLowerCase().includes(q) ||
+        (h.source_file || "").toLowerCase().includes(q)
+      );
+    });
+  }, [mutualFunds, mfSearch, selectedMfCategory]);
+
   useEffect(() => {
     fetchAuthStatus();
     fetchCredentials();
@@ -483,6 +558,8 @@ export default function App() {
         await fetchParseStats();
         await fetchCandidates();
         await fetchTransactions();
+        await fetchBankBalances();
+        await fetchMutualFunds();
       }, 3000);
     } else {
       if (syncPollRef.current) {
@@ -750,10 +827,10 @@ export default function App() {
                 <button
                   onClick={handleDisconnect}
                   disabled={isDisconnecting}
-                  className="p-2 rounded-xl bg-white/[0.04] hover:bg-red-500/10 hover:text-red-400 text-zinc-400 border border-white/[0.08] hover:border-red-500/20 transition cursor-pointer"
+                  className="p-2 rounded-xl bg-white/[0.04] hover:bg-red-500/10 hover:text-red-400 text-zinc-400 border border-white/[0.08] hover:border-red-500/20 cursor-pointer"
                   title="Disconnect Mailbox"
                 >
-                  {isDisconnecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
+                  <LogOut className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : (
@@ -770,104 +847,150 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-7 flex flex-col space-y-6">
         {/* Connected Dashboard View */}
         {authStatus.authenticated ? (
-          <div className="space-y-6">
-            {/* Minimal Doss Action Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-[#232d43] border border-white/[0.12] backdrop-blur-xl">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+          <div className="flex flex-col lg:flex-row gap-6 items-start">
+            {/* Persistent Left Navigation Sidebar */}
+            <aside className="w-full lg:w-64 shrink-0 space-y-4 lg:sticky lg:top-20">
+              <nav className="p-2.5 rounded-2xl bg-[#232d43] border border-white/[0.12] flex lg:flex-col gap-1.5 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setActiveView("overview")}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between whitespace-nowrap cursor-pointer ${
+                    activeView === "overview"
+                      ? "bg-blue-600 text-white"
+                      : "text-zinc-300 hover:bg-white/[0.06] hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center space-x-2.5">
+                    <LayoutDashboard className="w-4 h-4" />
+                    <span>Overview</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveView("balances")}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between whitespace-nowrap cursor-pointer ${
+                    activeView === "balances"
+                      ? "bg-blue-600 text-white"
+                      : "text-zinc-300 hover:bg-white/[0.06] hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center space-x-2.5">
+                    <Landmark className="w-4 h-4" />
+                    <span>Bank Balances</span>
+                  </span>
+                  <span className="flex items-center space-x-1.5">
+                    {bankBalances && !bankBalances.summary.all_reconciled && (
+                      <span className="w-2 h-2 rounded-full bg-rose-400" title="Mismatch detected" />
+                    )}
+                    <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-mono">
+                      {bankBalances?.summary.account_count ?? 0}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveView("mutual_funds")}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between whitespace-nowrap cursor-pointer ${
+                    activeView === "mutual_funds"
+                      ? "bg-blue-600 text-white"
+                      : "text-zinc-300 hover:bg-white/[0.06] hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center space-x-2.5">
+                    <TrendingUp className="w-4 h-4" />
+                    <span>Mutual Funds</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-mono">
+                    {mutualFunds?.summary.holding_count ?? 0}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveView("transactions")}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between whitespace-nowrap cursor-pointer ${
+                    activeView === "transactions"
+                      ? "bg-blue-600 text-white"
+                      : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+                  }`}
+                >
+                  <span className="flex items-center space-x-2.5">
+                    <Receipt className="w-4 h-4" />
+                    <span>Transactions</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-mono">
+                    {transactions.length}
+                  </span>
+                </button>
+              </nav>
+
+              {/* Sync & Queue Control Panel */}
+              <div className="p-4 rounded-2xl bg-[#232d43] border border-white/[0.12] space-y-3">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-400 uppercase tracking-wider font-semibold">Mailbox Sync</span>
+                  <span className="text-emerald-400 font-medium capitalize">{syncStatus.activity}</span>
+                </div>
+                <div className="text-[11px] text-zinc-400">
+                  {parseStats.completed_count} / {parseStats.total_candidates} emails processed
+                </div>
+                <div className="flex flex-col gap-2">
+                  <button
+                    onClick={handleProcessQueue}
+                    disabled={isProcessingQueue || parseStats.pending_count === 0}
+                    className="w-full px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs flex items-center justify-center space-x-2 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{isProcessingQueue ? "Parsing..." : `Parse Queue (${parseStats.pending_count})`}</span>
+                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={handleTriggerSync}
+                      disabled={isTriggeringSync || syncStatus.activity !== "idle"}
+                      className="px-2.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-xs font-medium border border-white/[0.08] flex items-center justify-center space-x-1.5 disabled:opacity-40 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>{syncStatus.activity === "idle" ? "Sync" : "Scanning..."}</span>
+                    </button>
+                    <button
+                      onClick={handleTriggerBackfill}
+                      disabled={isTriggeringSync || syncStatus.activity !== "idle"}
+                      className="px-2.5 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] text-zinc-300 text-xs font-medium border border-white/[0.06] disabled:opacity-40 cursor-pointer"
+                      title="Deep search past months"
+                    >
+                      <span>Backfill</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            {/* Main Content Area */}
+            <div className="flex-1 min-w-0 space-y-6">
+              {/* View Title Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
                 <div>
                   <h1 className="text-xl font-bold tracking-tight text-white font-sans">
-                    {activeView === "transactions"
-                      ? "Transactions"
+                    {activeView === "overview"
+                      ? "Treasury Overview"
                       : activeView === "balances"
                       ? "Bank Balances"
-                      : "Mutual Funds"}
+                      : activeView === "mutual_funds"
+                      ? "Mutual Funds"
+                      : "Transactions"}
                   </h1>
-                  <p className="text-xs text-zinc-400 mt-0.5">
-                    Local read-only sync &amp; extraction
+                  <p className="text-xs text-zinc-400">
+                    {activeView === "overview"
+                      ? "Actual bank balances, mutual fund valuations, and reconciliation health"
+                      : activeView === "balances"
+                      ? "Latest snapshot per account • Click any row to view balance history"
+                      : activeView === "mutual_funds"
+                      ? "Liquid assets, other funds, and portfolio valuation"
+                      : "Parsed receipts and subscriptions"}
                   </p>
                 </div>
-
-                {/* View Switcher Pills */}
-                <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
-                  <button
-                    type="button"
-                    onClick={() => setActiveView("transactions")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer ${
-                      activeView === "transactions"
-                        ? "bg-blue-600 text-white shadow-sm"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    <Receipt className="w-3.5 h-3.5" />
-                    <span>Transactions</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView("balances")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer ${
-                      activeView === "balances"
-                        ? "bg-blue-600 text-white shadow-sm"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    <Landmark className="w-3.5 h-3.5" />
-                    <span>Balances</span>
-                    {bankBalances && bankBalances.summary.account_count > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-white/15 text-[10px] font-mono">
-                        {bankBalances.summary.account_count}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView("mutual_funds")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer ${
-                      activeView === "mutual_funds"
-                        ? "bg-blue-600 text-white shadow-sm"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    <TrendingUp className="w-3.5 h-3.5" />
-                    <span>Mutual Funds</span>
-                    {mutualFunds && mutualFunds.summary.holding_count > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-white/15 text-[10px] font-mono">
-                        {mutualFunds.summary.holding_count}
-                      </span>
-                    )}
-                  </button>
-                </div>
               </div>
-
-              {/* Action Buttons */}
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  onClick={handleProcessQueue}
-                  disabled={isProcessingQueue || parseStats.pending_count === 0}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition flex items-center space-x-2 disabled:opacity-40 cursor-pointer shadow-sm"
-                >
-                  <Sparkles className={`w-3.5 h-3.5 ${isProcessingQueue ? "animate-spin" : ""}`} />
-                  <span>{isProcessingQueue ? "Parsing..." : `Parse Queue (${parseStats.pending_count})`}</span>
-                </button>
-
-                <button
-                  onClick={handleTriggerSync}
-                  disabled={isTriggeringSync || syncStatus.activity !== "idle"}
-                  className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-xs font-medium border border-white/[0.08] transition flex items-center space-x-2 disabled:opacity-40 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.activity !== "idle" ? "animate-spin" : ""}`} />
-                  <span>{syncStatus.activity === "idle" ? "Sync" : "Scanning..."}</span>
-                </button>
-
-                <button
-                  onClick={handleTriggerBackfill}
-                  disabled={isTriggeringSync || syncStatus.activity !== "idle"}
-                  className="px-3.5 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-200 text-xs font-medium border border-white/[0.06] transition disabled:opacity-40 cursor-pointer"
-                  title="Deep search past months"
-                >
-                  <span>Full Backfill</span>
-                </button>
-              </div>
-            </div>
 
             {(parseStats.password_protected_count ?? 0) > 0 && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25">
@@ -902,6 +1025,244 @@ export default function App() {
                     {pdfPasswordSaving ? "Saving..." : "Unlock"}
                   </button>
                 </form>
+              </div>
+            )}
+
+            {activeView === "overview" && (
+              <div className="space-y-6">
+                {/* Top Treasury Summary Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("balances")}
+                    className="text-left rounded-2xl bg-[#232d43] border border-white/[0.12] hover:border-blue-400/50 p-5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                        Actual Bank Balance
+                      </span>
+                      <Landmark className="w-4 h-4 text-blue-400" />
+                    </div>
+                    <div className="text-2xl font-bold text-white font-mono tracking-tight mt-2">
+                      {bankBalances?.summary.currency || "INR"}{" "}
+                      {(bankBalances?.summary.total_closing_balance ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      {bankBalances?.summary.account_count ?? 0} accounts
+                      {bankBalances?.summary.as_of_date ? ` • As of ${bankBalances.summary.as_of_date}` : ""}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedMfCategory("Liquid");
+                      setActiveView("mutual_funds");
+                    }}
+                    className="text-left rounded-2xl bg-[#232d43] border border-white/[0.12] hover:border-emerald-400/50 p-5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                        Liquid Mutual Funds
+                      </span>
+                      <TrendingUp className="w-4 h-4 text-emerald-400" />
+                    </div>
+                    <div className="text-2xl font-bold text-emerald-300 font-mono tracking-tight mt-2">
+                      {mutualFunds?.summary.currency || "INR"}{" "}
+                      {(mutualFunds?.summary.liquid_value ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      Liquid / Overnight / Money Market
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedMfCategory("ALL");
+                      setActiveView("mutual_funds");
+                    }}
+                    className="text-left rounded-2xl bg-[#232d43] border border-white/[0.12] hover:border-indigo-400/50 p-5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                        Total Mutual Funds
+                      </span>
+                      <TrendingUp className="w-4 h-4 text-indigo-400" />
+                    </div>
+                    <div className="text-2xl font-bold text-white font-mono tracking-tight mt-2">
+                      {mutualFunds?.summary.currency || "INR"}{" "}
+                      {(mutualFunds?.summary.total_value ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      Other: {mutualFunds?.summary.currency || "INR"}{" "}
+                      {(mutualFunds?.summary.other_value ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnlyMismatches(bankBalances ? !bankBalances.summary.all_reconciled : false);
+                      setActiveView("balances");
+                    }}
+                    className="text-left rounded-2xl bg-[#232d43] border border-white/[0.12] hover:border-white/30 p-5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                        Reconciliation Health
+                      </span>
+                      {bankBalances?.summary.all_reconciled !== false ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-rose-400" />
+                      )}
+                    </div>
+                    <div className="mt-2">
+                      {bankBalances?.summary.all_reconciled !== false ? (
+                        <span className="text-xl font-bold text-emerald-300">All Reconciled</span>
+                      ) : (
+                        <span className="text-xl font-bold text-rose-300">
+                          {bankBalances.summary.unreconciled_accounts.length} Mismatch
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      {bankBalances && bankBalances.summary.unreconciled_accounts.length > 0
+                        ? bankBalances.summary.unreconciled_accounts
+                            .map((u) => `${u.bank_name} ${u.account_number}`)
+                            .join(", ")
+                        : "Opening + Credits − Debits matches Closing"}
+                    </div>
+                  </button>
+                </div>
+
+                {/* Two-Column Breakdown: Banks + Mutual Funds */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* Banks Quick Summary */}
+                  <div className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <Landmark className="w-4 h-4 text-blue-400" />
+                        <h2 className="text-sm font-bold text-white">Balances by Bank</h2>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView("balances")}
+                        className="text-xs text-blue-400 hover:underline cursor-pointer"
+                      >
+                        View all →
+                      </button>
+                    </div>
+                    {!bankBalances || bankBalances.items.length === 0 ? (
+                      <p className="text-xs text-zinc-400 py-6 text-center">
+                        No bank balances extracted yet. Sync or parse your queue.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-white/[0.06]">
+                        {Object.values(bankBalances.summary.per_bank_totals).map((b) => (
+                          <button
+                            key={b.bank_name}
+                            type="button"
+                            onClick={() => {
+                              setSelectedBankFilter(b.bank_name);
+                              setActiveView("balances");
+                            }}
+                            className="w-full py-3 flex items-center justify-between text-left hover:bg-white/[0.02] px-2 rounded-lg cursor-pointer"
+                          >
+                            <div>
+                              <div className="text-sm font-semibold text-white flex items-center space-x-2">
+                                <span>{b.bank_name}</span>
+                                {!b.all_reconciled && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                                    Mismatch
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-zinc-400">
+                                {b.account_count} {b.account_count === 1 ? "account" : "accounts"}
+                              </div>
+                            </div>
+                            <div className="text-sm font-mono font-bold text-white">
+                              {b.currency}{" "}
+                              {b.total_closing_balance.toLocaleString(undefined, {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Mutual Funds Quick Summary */}
+                  <div className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <TrendingUp className="w-4 h-4 text-emerald-400" />
+                        <h2 className="text-sm font-bold text-white">Mutual Funds by Category</h2>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView("mutual_funds")}
+                        className="text-xs text-blue-400 hover:underline cursor-pointer"
+                      >
+                        View all →
+                      </button>
+                    </div>
+                    {!mutualFunds || mutualFunds.items.length === 0 ? (
+                      <p className="text-xs text-zinc-400 py-6 text-center">
+                        No mutual fund valuations extracted yet. Sync or parse your queue.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-white/[0.06]">
+                        {Object.entries(mutualFunds.summary.by_category).map(([cat, val]) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => {
+                              setSelectedMfCategory(cat);
+                              setActiveView("mutual_funds");
+                            }}
+                            className="w-full py-3 flex items-center justify-between text-left hover:bg-white/[0.02] px-2 rounded-lg cursor-pointer"
+                          >
+                            <div className="flex items-center space-x-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                                  cat === "Liquid"
+                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                    : "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                                }`}
+                              >
+                                {cat}
+                              </span>
+                            </div>
+                            <div className="text-sm font-mono font-bold text-white">
+                              {mutualFunds.summary.currency}{" "}
+                              {val.toLocaleString(undefined, {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1433,17 +1794,146 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Dynamic Filter Bar for Balances */}
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 rounded-2xl bg-[#232d43] border border-white/[0.12]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBankFilter("ALL")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        selectedBankFilter === "ALL"
+                          ? "bg-blue-600 text-white"
+                          : "bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1]"
+                      }`}
+                    >
+                      All Banks
+                    </button>
+                    {bankBalances &&
+                      Object.keys(bankBalances.summary.per_bank_totals).map((bankName) => (
+                        <button
+                          key={bankName}
+                          type="button"
+                          onClick={() => setSelectedBankFilter(bankName)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            selectedBankFilter === bankName
+                              ? "bg-blue-600 text-white"
+                              : "bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1]"
+                          }`}
+                        >
+                          {bankName}
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      onClick={() => setOnlyMismatches(!onlyMismatches)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        onlyMismatches
+                          ? "bg-rose-500/20 text-rose-200 border-rose-500/40"
+                          : "bg-white/[0.03] text-zinc-400 border-white/[0.08] hover:text-zinc-200"
+                      }`}
+                    >
+                      Mismatches Only
+                    </button>
+                  </div>
+
+                  <div className="relative w-full md:w-64">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={balanceSearch}
+                      onChange={(e) => setBalanceSearch(e.target.value)}
+                      placeholder="Search bank, account, file..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#182032] border border-white/[0.1] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Account History Drawer (Dynamic on click) */}
+                {selectedAccountHistory && (
+                  <div className="rounded-2xl bg-[#1c2438] border border-blue-500/30 p-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <History className="w-4 h-4 text-blue-400" />
+                        <h3 className="text-sm font-bold text-white">
+                          History: {selectedAccountHistory.bank_name} ({selectedAccountHistory.account})
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAccountHistory(null)}
+                        className="p-1 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    {selectedAccountHistory.loading ? (
+                      <div className="text-xs text-zinc-400 py-2">Loading account history...</div>
+                    ) : selectedAccountHistory.items.length === 0 ? (
+                      <div className="text-xs text-zinc-400 py-2">No historical snapshots found.</div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="text-zinc-400 uppercase text-[10px] tracking-wider border-b border-white/[0.08]">
+                              <th className="py-2 px-3">As Of</th>
+                              <th className="py-2 px-3 text-right">Opening</th>
+                              <th className="py-2 px-3 text-right">Debits</th>
+                              <th className="py-2 px-3 text-right">Credits</th>
+                              <th className="py-2 px-3 text-right">Closing</th>
+                              <th className="py-2 px-3">Status</th>
+                              <th className="py-2 px-3">Source</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/[0.05]">
+                            {selectedAccountHistory.items.map((h) => (
+                              <tr key={h.id}>
+                                <td className="py-2 px-3 font-mono text-zinc-300">{h.as_of_date || "—"}</td>
+                                <td className="py-2 px-3 text-right font-mono text-zinc-300">
+                                  {h.opening_balance != null ? h.opening_balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-rose-300">
+                                  {h.total_debits != null ? h.total_debits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-emerald-300">
+                                  {h.total_credits != null ? h.total_credits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-bold text-white">
+                                  {h.currency} {h.closing_balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </td>
+                                <td className="py-2 px-3 text-[10px]">
+                                  {h.mismatch ? (
+                                    <span className="text-rose-300 font-semibold">Mismatch</span>
+                                  ) : h.is_reconciled ? (
+                                    <span className="text-emerald-300 font-semibold">Reconciled</span>
+                                  ) : (
+                                    <span className="text-zinc-400">Reported</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 text-zinc-400">{h.source_file || "Email body"}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Per-Bank Cards */}
-                {!bankBalances || bankBalances.items.length === 0 ? (
+                {!bankBalances || filteredBalances.length === 0 ? (
                   <div className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-12 text-center text-zinc-400 text-sm">
-                    No bank balance snapshots found yet. Sync your mailbox or parse queued emails.
+                    {bankBalances && bankBalances.items.length > 0
+                      ? "No accounts match the current filter."
+                      : "No bank balance snapshots found yet. Sync your mailbox or parse queued emails."}
                   </div>
                 ) : (
-                  Object.values(bankBalances.summary.per_bank_totals).map((bankSummary) => {
-                    const bankAccounts = bankBalances.items.filter(
-                      (b) => b.bank_name === bankSummary.bank_name
-                    );
-                    return (
+                  Object.values(bankBalances.summary.per_bank_totals)
+                    .filter((bs) => filteredBalances.some((b) => b.bank_name === bs.bank_name))
+                    .map((bankSummary) => {
+                      const bankAccounts = filteredBalances.filter(
+                        (b) => b.bank_name === bankSummary.bank_name
+                      );
+                      return (
                       <div
                         key={bankSummary.bank_name}
                         className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 shadow-[0_12px_40px_rgba(0,0,0,0.3)]"
@@ -1496,7 +1986,12 @@ export default function App() {
                             </thead>
                             <tbody className="divide-y divide-white/[0.05]">
                               {bankAccounts.map((acct) => (
-                                <tr key={acct.id} className="hover:bg-white/[0.02]">
+                                <tr
+                                  key={acct.id}
+                                  onClick={() => fetchAccountHistory(acct.account_number, acct.bank_name)}
+                                  className="hover:bg-white/[0.04] cursor-pointer"
+                                  title="Click to view account history"
+                                >
                                   <td className="py-3 px-3 font-mono text-zinc-200">{acct.account_number}</td>
                                   <td className="py-3 px-3 text-zinc-400">{acct.account_type || "—"}</td>
                                   <td className="py-3 px-3 text-right font-mono text-zinc-300">
@@ -1610,19 +2105,62 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Dynamic Filter Bar for Mutual Funds */}
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 rounded-2xl bg-[#232d43] border border-white/[0.12]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {["ALL", "Liquid", "Equity", "Debt", "Hybrid", "Other"].map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSelectedMfCategory(cat)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          selectedMfCategory === cat
+                            ? "bg-blue-600 text-white"
+                            : "bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1]"
+                        }`}
+                      >
+                        {cat === "ALL" ? "All Categories" : cat}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="relative w-full md:w-64">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={mfSearch}
+                      onChange={(e) => setMfSearch(e.target.value)}
+                      placeholder="Search scheme, AMC, folio..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#182032] border border-white/[0.1] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+
                 {/* Holdings Table */}
                 <div className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 shadow-[0_12px_40px_rgba(0,0,0,0.3)]">
-                  <div className="flex items-center space-x-2.5 mb-4">
-                    <TrendingUp className="w-4 h-4 text-blue-400" />
-                    <h3 className="text-base font-bold text-white">Holdings</h3>
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 font-mono">
-                      {mutualFunds?.items.length ?? 0}
-                    </span>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="flex items-center space-x-2.5">
+                      <TrendingUp className="w-4 h-4 text-blue-400" />
+                      <h3 className="text-base font-bold text-white">Holdings</h3>
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 font-mono">
+                        {filteredMutualFunds.length}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono text-zinc-300">
+                      Filtered Total:{" "}
+                      <span className="font-bold text-white">
+                        {mutualFunds?.summary.currency || "INR"}{" "}
+                        {filteredMutualFunds
+                          .reduce((acc, h) => acc + (h.current_value || 0), 0)
+                          .toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
                   </div>
 
-                  {!mutualFunds || mutualFunds.items.length === 0 ? (
+                  {!mutualFunds || filteredMutualFunds.length === 0 ? (
                     <div className="py-10 text-center text-zinc-400 text-sm">
-                      No mutual fund holdings found yet. Sync your mailbox or parse queued emails.
+                      {mutualFunds && mutualFunds.items.length > 0
+                        ? "No mutual fund holdings match the current filter."
+                        : "No mutual fund holdings found yet. Sync your mailbox or parse queued emails."}
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1642,7 +2180,7 @@ export default function App() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-white/[0.05]">
-                          {mutualFunds.items.map((h) => (
+                          {filteredMutualFunds.map((h) => (
                             <tr key={h.id} className="hover:bg-white/[0.02]">
                               <td className="py-3 px-3 font-semibold text-white">{h.fund_name}</td>
                               <td className="py-3 px-3 text-zinc-400">{h.amc_name || "—"}</td>
@@ -1740,6 +2278,7 @@ export default function App() {
                   </table>
                 </div>
               )}
+            </div>
             </div>
           </div>
         ) : (
@@ -1968,11 +2507,7 @@ export default function App() {
                     disabled={imapSaving}
                     className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition shadow-sm flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50"
                   >
-                    {imapSaving ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Mail className="w-3.5 h-3.5" />
-                    )}
+                    <RefreshCw className="w-3.5 h-3.5" />
                     <span>{imapSaving ? "Connecting..." : "Connect"}</span>
                   </button>
                 </form>
@@ -1994,7 +2529,7 @@ export default function App() {
 
                   {authStatus.status === "in_progress" ? (
                     <div className="rounded-2xl bg-blue-950/20 border border-blue-500/30 p-5 text-center space-y-3">
-                      <RefreshCw className="w-6 h-6 animate-spin text-blue-400 mx-auto" />
+                      <RefreshCw className="w-6 h-6 text-blue-400 mx-auto" />
                       <h4 className="text-sm font-semibold text-white">Awaiting Google Consent</h4>
                       <p className="text-xs text-zinc-400">
                         Grant read-only access in your browser.
@@ -2017,7 +2552,7 @@ export default function App() {
                       disabled={isStartingAuth}
                       className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition shadow-sm flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50"
                     >
-                      {isStartingAuth ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
+                      <Mail className="w-3.5 h-3.5" />
                       <span>Sign in with Google</span>
                     </button>
                   )}
