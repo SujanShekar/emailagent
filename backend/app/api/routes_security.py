@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from app.auth.keychain import (
     delete_client_credentials,
     delete_imap_credentials,
+    delete_pdf_passwords,
     delete_refresh_token,
     delete_user_email,
 )
@@ -27,6 +28,7 @@ async def wipe_all_data():
     delete_user_email()
     delete_client_credentials()
     delete_imap_credentials()
+    delete_pdf_passwords()
     delete_db_key()
 
     # Delete SQLite main database, WAL, and shared-memory files

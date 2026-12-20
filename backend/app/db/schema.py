@@ -94,11 +94,54 @@ CREATE TABLE IF NOT EXISTS candidate_emails (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 9. Bank Balances Table
+CREATE TABLE IF NOT EXISTS bank_balances (
+    id TEXT PRIMARY KEY,
+    bank_name TEXT NOT NULL,
+    account_number TEXT NOT NULL,
+    account_type TEXT,
+    opening_balance REAL,
+    total_debits REAL,
+    total_credits REAL,
+    closing_balance REAL NOT NULL,
+    calculated_closing_balance REAL,
+    is_reconciled INTEGER,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    as_of_date TEXT NOT NULL DEFAULT '',
+    source_message_id TEXT NOT NULL,
+    source_file TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (bank_name, account_number, as_of_date, source_message_id)
+);
+
+-- 10. Mutual Fund Holdings Table
+CREATE TABLE IF NOT EXISTS mf_holdings (
+    id TEXT PRIMARY KEY,
+    fund_name TEXT NOT NULL,
+    amc_name TEXT,
+    folio_number TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'Other',
+    units REAL,
+    nav REAL,
+    invested_value REAL,
+    current_value REAL NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    as_of_date TEXT NOT NULL DEFAULT '',
+    source_message_id TEXT NOT NULL,
+    source_file TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (fund_name, folio_number, as_of_date, source_message_id)
+);
+
 -- Helpful indices
 CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS idx_transactions_merchant ON transactions(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category);
 CREATE INDEX IF NOT EXISTS idx_candidate_emails_status ON candidate_emails(status);
+CREATE INDEX IF NOT EXISTS idx_bank_balances_account ON bank_balances(bank_name, account_number);
+CREATE INDEX IF NOT EXISTS idx_bank_balances_date ON bank_balances(as_of_date);
+CREATE INDEX IF NOT EXISTS idx_mf_holdings_fund ON mf_holdings(fund_name, folio_number);
+CREATE INDEX IF NOT EXISTS idx_mf_holdings_date ON mf_holdings(as_of_date);
 """
 
 

@@ -1,15 +1,18 @@
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.auth.keychain import (
+    add_pdf_password,
     delete_client_credentials,
     delete_imap_credentials,
+    delete_pdf_password,
     get_google_credentials,
     get_imap_credentials,
     save_client_credentials,
     save_imap_credentials,
 )
+from app.db.connection import get_db
 from app.auth.oauth import (
     auth_state,
     disconnect_gmail,
@@ -174,3 +177,38 @@ async def disconnect_google():
     """Revoke tokens, delete secrets from keychain, and disconnect Gmail."""
     await disconnect_gmail()
     return {"message": "Disconnected successfully and tokens deleted."}
+
+
+class PdfPasswordRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=256, description="PDF decryption password")
+
+
+@router.post("/pdf-passwords")
+async def add_stored_pdf_password(payload: PdfPasswordRequest):
+    """Store a PDF decryption password in the OS keychain and requeue PASSWORD_PROTECTED candidates."""
+    pwd = payload.password.strip()
+    if not pwd:
+        raise HTTPException(status_code=400, detail="PDF password cannot be empty.")
+
+    count = add_pdf_password(pwd)
+    with get_db() as conn:
+        cursor = conn.execute(
+            "UPDATE candidate_emails SET status = 'PENDING' WHERE status = 'PASSWORD_PROTECTED';"
+        )
+        requeued = cursor.rowcount if cursor.rowcount is not None and cursor.rowcount >= 0 else 0
+
+    return {
+        "count": count,
+        "requeued": requeued,
+        "message": f"PDF password stored in OS keychain. {requeued} item(s) queued for reprocessing.",
+    }
+
+
+@router.delete("/pdf-passwords")
+async def clear_stored_pdf_passwords(password: Optional[str] = Query(default=None)):
+    """Remove a specific PDF password or clear all stored PDF passwords from the OS keychain."""
+    remaining = delete_pdf_password(password)
+    return {
+        "count": remaining,
+        "message": "PDF password(s) removed from OS keychain.",
+    }

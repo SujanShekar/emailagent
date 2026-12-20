@@ -24,6 +24,8 @@ FINANCIAL_SEARCH_KEYWORDS = [
     "subscription",
     "bill",
     "balance",
+    "closing balance",
+    "bank balance",
     "statement",
     "mutual fund",
     "valuation",

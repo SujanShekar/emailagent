@@ -21,6 +21,9 @@ import {
   Lock,
   Wallet,
   Calendar,
+  Landmark,
+  TrendingUp,
+  AlertTriangle,
 } from "lucide-react";
 
 interface AuthStatus {
@@ -64,6 +67,7 @@ interface ParseStats {
   completed_count: number;
   total_candidates: number;
   transactions_count: number;
+  password_protected_count?: number;
 }
 
 interface CandidateMessage {
@@ -87,6 +91,81 @@ interface TransactionItem {
   subject?: string;
   confidence: number;
   verified: boolean;
+}
+
+interface BankBalanceItem {
+  id: string;
+  bank_name: string;
+  account_number: string;
+  account_type: string | null;
+  opening_balance: number | null;
+  total_debits: number | null;
+  total_credits: number | null;
+  closing_balance: number;
+  calculated_closing_balance: number | null;
+  is_reconciled: boolean | null;
+  mismatch: boolean;
+  currency: string;
+  as_of_date: string | null;
+  source_file: string | null;
+}
+
+interface BankTotalSummary {
+  bank_name: string;
+  account_count: number;
+  total_closing_balance: number;
+  total_debits: number;
+  total_credits: number;
+  all_reconciled: boolean;
+  currency: string;
+}
+
+interface BankBalancesResponse {
+  summary: {
+    account_count: number;
+    total_closing_balance: number;
+    total_debits: number;
+    total_credits: number;
+    per_bank_totals: Record<string, BankTotalSummary>;
+    all_reconciled: boolean;
+    unreconciled_accounts: Array<{
+      bank_name: string;
+      account_number: string;
+      closing_balance: number;
+      calculated_closing_balance: number | null;
+    }>;
+    as_of_date: string | null;
+    currency: string;
+  };
+  items: BankBalanceItem[];
+}
+
+interface MutualFundItem {
+  id: string;
+  fund_name: string;
+  amc_name: string | null;
+  folio_number: string | null;
+  category: string;
+  units: number | null;
+  nav: number | null;
+  invested_value: number | null;
+  current_value: number;
+  currency: string;
+  as_of_date: string | null;
+  source_file: string | null;
+}
+
+interface MutualFundsResponse {
+  summary: {
+    holding_count: number;
+    total_value: number;
+    liquid_value: number;
+    other_value: number;
+    by_category: Record<string, number>;
+    as_of_date: string | null;
+    currency: string;
+  };
+  items: MutualFundItem[];
 }
 
 export default function App() {
@@ -134,10 +213,17 @@ export default function App() {
     completed_count: 0,
     total_candidates: 0,
     transactions_count: 0,
+    password_protected_count: 0,
   });
+  const [pdfPasswordInput, setPdfPasswordInput] = useState("");
+  const [pdfPasswordSaving, setPdfPasswordSaving] = useState(false);
+  const [pdfPasswordMsg, setPdfPasswordMsg] = useState<string | null>(null);
 
   const [candidates, setCandidates] = useState<CandidateMessage[]>([]);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
+  const [activeView, setActiveView] = useState<"transactions" | "balances" | "mutual_funds">("transactions");
+  const [bankBalances, setBankBalances] = useState<BankBalancesResponse | null>(null);
+  const [mutualFunds, setMutualFunds] = useState<MutualFundsResponse | null>(null);
   const [filterMode, setFilterMode] = useState<"raw" | "by_email" | "by_header">("raw");
   const [searchQuery, setSearchQuery] = useState("");
   const [startDate, setStartDate] = useState("");
@@ -335,6 +421,30 @@ export default function App() {
     }
   };
 
+  const fetchBankBalances = async () => {
+    try {
+      const res = await apiFetch("/api/finance/balances");
+      if (res.ok) {
+        const data: BankBalancesResponse = await res.json();
+        setBankBalances(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch bank balances", err);
+    }
+  };
+
+  const fetchMutualFunds = async () => {
+    try {
+      const res = await apiFetch("/api/finance/mutual-funds");
+      if (res.ok) {
+        const data: MutualFundsResponse = await res.json();
+        setMutualFunds(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch mutual funds", err);
+    }
+  };
+
   useEffect(() => {
     fetchAuthStatus();
     fetchCredentials();
@@ -343,6 +453,8 @@ export default function App() {
     fetchParseStats();
     fetchCandidates();
     fetchTransactions();
+    fetchBankBalances();
+    fetchMutualFunds();
   }, []);
 
   // Poll auth status when auth is in progress
@@ -498,10 +610,40 @@ export default function App() {
       await fetchParseStats();
       await fetchCandidates();
       await fetchTransactions();
+      await fetchBankBalances();
+      await fetchMutualFunds();
     } catch (err) {
       console.error("Failed to trigger parsing", err);
     } finally {
       setIsProcessingQueue(false);
+    }
+  };
+
+  const handleAddPdfPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pdfPasswordInput.trim()) return;
+    setPdfPasswordSaving(true);
+    setPdfPasswordMsg(null);
+    try {
+      const res = await apiFetch("/api/auth/pdf-passwords", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pdfPasswordInput.trim() }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPdfPasswordInput("");
+        setPdfPasswordMsg(data.message || "Password saved and items requeued.");
+        await fetchParseStats();
+        await fetchCandidates();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setPdfPasswordMsg(err.detail || "Failed to save PDF password.");
+      }
+    } catch {
+      setPdfPasswordMsg("Network error saving PDF password.");
+    } finally {
+      setPdfPasswordSaving(false);
     }
   };
 
@@ -631,13 +773,69 @@ export default function App() {
           <div className="space-y-6">
             {/* Minimal Doss Action Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-[#232d43] border border-white/[0.12] backdrop-blur-xl">
-              <div>
-                <h1 className="text-xl font-bold tracking-tight text-white font-sans">
-                  Transactions
-                </h1>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Local read-only sync &amp; extraction
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                <div>
+                  <h1 className="text-xl font-bold tracking-tight text-white font-sans">
+                    {activeView === "transactions"
+                      ? "Transactions"
+                      : activeView === "balances"
+                      ? "Bank Balances"
+                      : "Mutual Funds"}
+                  </h1>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Local read-only sync &amp; extraction
+                  </p>
+                </div>
+
+                {/* View Switcher Pills */}
+                <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("transactions")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer ${
+                      activeView === "transactions"
+                        ? "bg-blue-600 text-white shadow-sm"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>Transactions</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("balances")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer ${
+                      activeView === "balances"
+                        ? "bg-blue-600 text-white shadow-sm"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <Landmark className="w-3.5 h-3.5" />
+                    <span>Balances</span>
+                    {bankBalances && bankBalances.summary.account_count > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-white/15 text-[10px] font-mono">
+                        {bankBalances.summary.account_count}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("mutual_funds")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer ${
+                      activeView === "mutual_funds"
+                        ? "bg-blue-600 text-white shadow-sm"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <TrendingUp className="w-3.5 h-3.5" />
+                    <span>Mutual Funds</span>
+                    {mutualFunds && mutualFunds.summary.holding_count > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-white/15 text-[10px] font-mono">
+                        {mutualFunds.summary.holding_count}
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {/* Action Buttons */}
@@ -671,6 +869,44 @@ export default function App() {
               </div>
             </div>
 
+            {(parseStats.password_protected_count ?? 0) > 0 && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25">
+                <div className="flex items-center space-x-3">
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div className="text-xs">
+                    <span className="font-semibold text-amber-200">
+                      {parseStats.password_protected_count} password-protected PDF
+                      {parseStats.password_protected_count === 1 ? "" : "s"}
+                    </span>
+                    <span className="text-zinc-300 ml-1.5">
+                      Add the statement password to store it in the OS keychain and reprocess.
+                    </span>
+                    {pdfPasswordMsg && (
+                      <div className="text-[11px] text-emerald-300 mt-1">{pdfPasswordMsg}</div>
+                    )}
+                  </div>
+                </div>
+                <form onSubmit={handleAddPdfPassword} className="flex items-center space-x-2">
+                  <input
+                    type="password"
+                    value={pdfPasswordInput}
+                    onChange={(e) => setPdfPasswordInput(e.target.value)}
+                    placeholder="PDF password"
+                    className="px-3 py-1.5 rounded-lg bg-[#182032] border border-white/[0.12] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={pdfPasswordSaving || !pdfPasswordInput.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition disabled:opacity-40 cursor-pointer"
+                  >
+                    {pdfPasswordSaving ? "Saving..." : "Unlock"}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {activeView === "transactions" && (
+              <>
             {/* Doss-Style 4 Metric Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               {/* Total Spend */}
@@ -1119,6 +1355,337 @@ export default function App() {
                 </div>
               )}
             </div>
+              </>
+            )}
+
+            {activeView === "balances" && (
+              <div className="space-y-6">
+                {/* Grand Total & Reconciliation Summary */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+                    <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                      Total Actual Balance
+                    </span>
+                    <div className="text-2xl font-bold text-white font-mono tracking-tight mt-2">
+                      {bankBalances?.summary.currency || "INR"}{" "}
+                      {(bankBalances?.summary.total_closing_balance ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      {bankBalances?.summary.account_count ?? 0} accounts
+                      {bankBalances?.summary.as_of_date ? ` • As of ${bankBalances.summary.as_of_date}` : ""}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+                    <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                      Total Closing Debits
+                    </span>
+                    <div className="text-2xl font-bold text-rose-300 font-mono tracking-tight mt-2">
+                      {bankBalances?.summary.currency || "INR"}{" "}
+                      {(bankBalances?.summary.total_debits ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+                    <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                      Total Closing Credits
+                    </span>
+                    <div className="text-2xl font-bold text-emerald-300 font-mono tracking-tight mt-2">
+                      {bankBalances?.summary.currency || "INR"}{" "}
+                      {(bankBalances?.summary.total_credits ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+                    <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                      Reconciliation
+                    </span>
+                    <div className="mt-2">
+                      {bankBalances?.summary.all_reconciled !== false ? (
+                        <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-xs font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>All Reconciled</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-xs font-semibold">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          <span>{bankBalances.summary.unreconciled_accounts.length} Mismatch</span>
+                        </span>
+                      )}
+                    </div>
+                    {bankBalances && bankBalances.summary.unreconciled_accounts.length > 0 && (
+                      <div className="text-[11px] text-rose-300 mt-2">
+                        Check{" "}
+                        {bankBalances.summary.unreconciled_accounts
+                          .map((u) => `${u.bank_name} ${u.account_number}`)
+                          .join(", ")}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Per-Bank Cards */}
+                {!bankBalances || bankBalances.items.length === 0 ? (
+                  <div className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-12 text-center text-zinc-400 text-sm">
+                    No bank balance snapshots found yet. Sync your mailbox or parse queued emails.
+                  </div>
+                ) : (
+                  Object.values(bankBalances.summary.per_bank_totals).map((bankSummary) => {
+                    const bankAccounts = bankBalances.items.filter(
+                      (b) => b.bank_name === bankSummary.bank_name
+                    );
+                    return (
+                      <div
+                        key={bankSummary.bank_name}
+                        className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 shadow-[0_12px_40px_rgba(0,0,0,0.3)]"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-white/[0.08]">
+                          <div className="flex items-center space-x-3">
+                            <Landmark className="w-4 h-4 text-blue-400" />
+                            <h3 className="text-base font-bold text-white">{bankSummary.bank_name}</h3>
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 font-mono">
+                              {bankSummary.account_count} {bankSummary.account_count === 1 ? "account" : "accounts"}
+                            </span>
+                            {bankSummary.all_reconciled ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold">
+                                Reconciled
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[11px] font-semibold">
+                                Mismatch
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[10px] uppercase tracking-wider text-zinc-400">
+                              Bank Total Closing
+                            </div>
+                            <div className="text-lg font-bold text-white font-mono">
+                              {bankSummary.currency}{" "}
+                              {bankSummary.total_closing_balance.toLocaleString(undefined, {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="text-zinc-400 uppercase text-[10px] tracking-wider border-b border-white/[0.08]">
+                                <th className="py-2 px-3">Account</th>
+                                <th className="py-2 px-3">Type</th>
+                                <th className="py-2 px-3 text-right">Opening</th>
+                                <th className="py-2 px-3 text-right">Debits</th>
+                                <th className="py-2 px-3 text-right">Credits</th>
+                                <th className="py-2 px-3 text-right">Closing Balance</th>
+                                <th className="py-2 px-3">Status</th>
+                                <th className="py-2 px-3">As Of</th>
+                                <th className="py-2 px-3">Source File</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-white/[0.05]">
+                              {bankAccounts.map((acct) => (
+                                <tr key={acct.id} className="hover:bg-white/[0.02]">
+                                  <td className="py-3 px-3 font-mono text-zinc-200">{acct.account_number}</td>
+                                  <td className="py-3 px-3 text-zinc-400">{acct.account_type || "—"}</td>
+                                  <td className="py-3 px-3 text-right font-mono text-zinc-300">
+                                    {acct.opening_balance != null
+                                      ? acct.opening_balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                      : "—"}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono text-rose-300">
+                                    {acct.total_debits != null
+                                      ? acct.total_debits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                      : "—"}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono text-emerald-300">
+                                    {acct.total_credits != null
+                                      ? acct.total_credits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                      : "—"}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono font-bold text-white">
+                                    {acct.currency}{" "}
+                                    {acct.closing_balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </td>
+                                  <td className="py-3 px-3">
+                                    {acct.mismatch ? (
+                                      <div className="inline-flex flex-col">
+                                        <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">
+                                          <AlertTriangle className="w-3 h-3" />
+                                          <span>Mismatch</span>
+                                        </span>
+                                        {acct.calculated_closing_balance != null && (
+                                          <span className="text-[10px] text-rose-300/80 font-mono mt-0.5">
+                                            Calc: {acct.calculated_closing_balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : acct.is_reconciled ? (
+                                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        <span>Reconciled</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-zinc-500 text-[10px]">Reported</span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-3 font-mono text-zinc-400">{acct.as_of_date || "—"}</td>
+                                  <td className="py-3 px-3 text-zinc-400 truncate max-w-[180px]" title={acct.source_file || ""}>
+                                    {acct.source_file || "Email body"}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {activeView === "mutual_funds" && (
+              <div className="space-y-6">
+                {/* 3 Summary Cards: Liquid, Other, Total */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+                    <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                      Liquid Assets
+                    </span>
+                    <div className="text-2xl font-bold text-emerald-300 font-mono tracking-tight mt-2">
+                      {mutualFunds?.summary.currency || "INR"}{" "}
+                      {(mutualFunds?.summary.liquid_value ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      Liquid / Overnight / Money Market
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+                    <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                      Other Mutual Funds
+                    </span>
+                    <div className="text-2xl font-bold text-indigo-300 font-mono tracking-tight mt-2">
+                      {mutualFunds?.summary.currency || "INR"}{" "}
+                      {(mutualFunds?.summary.other_value ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      Equity / Debt / Hybrid / Other
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] p-5">
+                    <span className="text-zinc-400 uppercase tracking-wider text-[10px] font-semibold">
+                      Total Portfolio Value
+                    </span>
+                    <div className="text-2xl font-bold text-white font-mono tracking-tight mt-2">
+                      {mutualFunds?.summary.currency || "INR"}{" "}
+                      {(mutualFunds?.summary.total_value ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      {mutualFunds?.summary.holding_count ?? 0} holdings
+                      {mutualFunds?.summary.as_of_date ? ` • As of ${mutualFunds.summary.as_of_date}` : ""}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Holdings Table */}
+                <div className="rounded-3xl bg-[#232d43] border border-white/[0.12] p-6 shadow-[0_12px_40px_rgba(0,0,0,0.3)]">
+                  <div className="flex items-center space-x-2.5 mb-4">
+                    <TrendingUp className="w-4 h-4 text-blue-400" />
+                    <h3 className="text-base font-bold text-white">Holdings</h3>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 font-mono">
+                      {mutualFunds?.items.length ?? 0}
+                    </span>
+                  </div>
+
+                  {!mutualFunds || mutualFunds.items.length === 0 ? (
+                    <div className="py-10 text-center text-zinc-400 text-sm">
+                      No mutual fund holdings found yet. Sync your mailbox or parse queued emails.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="text-zinc-400 uppercase text-[10px] tracking-wider border-b border-white/[0.08]">
+                            <th className="py-2 px-3">Scheme Name</th>
+                            <th className="py-2 px-3">AMC</th>
+                            <th className="py-2 px-3">Folio</th>
+                            <th className="py-2 px-3">Category</th>
+                            <th className="py-2 px-3 text-right">Units</th>
+                            <th className="py-2 px-3 text-right">NAV</th>
+                            <th className="py-2 px-3 text-right">Invested</th>
+                            <th className="py-2 px-3 text-right">Current Value</th>
+                            <th className="py-2 px-3">As Of</th>
+                            <th className="py-2 px-3">Source File</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.05]">
+                          {mutualFunds.items.map((h) => (
+                            <tr key={h.id} className="hover:bg-white/[0.02]">
+                              <td className="py-3 px-3 font-semibold text-white">{h.fund_name}</td>
+                              <td className="py-3 px-3 text-zinc-400">{h.amc_name || "—"}</td>
+                              <td className="py-3 px-3 font-mono text-zinc-300">{h.folio_number || "—"}</td>
+                              <td className="py-3 px-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                    h.category === "Liquid"
+                                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                      : "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                                  }`}
+                                >
+                                  {h.category}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-zinc-300">
+                                {h.units != null ? h.units.toLocaleString(undefined, { maximumFractionDigits: 4 }) : "—"}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-zinc-300">
+                                {h.nav != null ? h.nav.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "—"}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-zinc-400">
+                                {h.invested_value != null
+                                  ? h.invested_value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                  : "—"}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono font-bold text-white">
+                                {h.currency}{" "}
+                                {h.current_value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="py-3 px-3 font-mono text-zinc-400">{h.as_of_date || "—"}</td>
+                              <td className="py-3 px-3 text-zinc-400 truncate max-w-[180px]" title={h.source_file || ""}>
+                                {h.source_file || "Email body"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Candidate Queue Toggle Drawer */}
             <div className="rounded-2xl bg-[#232d43] border border-white/[0.12] overflow-hidden">

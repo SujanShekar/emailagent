@@ -2,7 +2,7 @@ import glob
 import json
 import logging
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 import keyring
 from app.config import settings
 
@@ -17,6 +17,7 @@ IMAP_USER_KEY = "imap_user"
 IMAP_PASSWORD_KEY = "imap_password"
 IMAP_SERVER_KEY = "imap_server"
 IMAP_PORT_KEY = "imap_port"
+PDF_PASSWORDS_KEY = "pdf_passwords"
 
 
 def save_refresh_token(refresh_token: str) -> None:
@@ -129,6 +130,55 @@ def get_imap_credentials() -> Tuple[Optional[str], Optional[str], Optional[str],
     return None, None, None, None, 993, None
 
 
+def get_pdf_passwords() -> List[str]:
+    """Retrieve the list of stored PDF decryption passwords from the OS keychain."""
+    try:
+        raw = keyring.get_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY)
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return [str(p) for p in data if isinstance(p, str) and p]
+    except Exception as e:
+        logger.warning(f"Failed to read PDF passwords from keychain: {e}")
+    return []
+
+
+def add_pdf_password(password: str) -> int:
+    """Add a PDF password to the OS keychain list (deduplicated). Never logs the password."""
+    pwd = password.strip()
+    if not pwd:
+        return len(get_pdf_passwords())
+    passwords = get_pdf_passwords()
+    if pwd not in passwords:
+        passwords.append(pwd)
+        keyring.set_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY, json.dumps(passwords))
+        logger.info("Stored PDF password in OS keychain.")
+    return len(passwords)
+
+
+def delete_pdf_password(password: Optional[str] = None) -> int:
+    """Remove a specific PDF password or clear all stored PDF passwords from the OS keychain."""
+    if password is None:
+        delete_pdf_passwords()
+        return 0
+    passwords = [p for p in get_pdf_passwords() if p != password]
+    if not passwords:
+        delete_pdf_passwords()
+        return 0
+    keyring.set_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY, json.dumps(passwords))
+    return len(passwords)
+
+
+def delete_pdf_passwords() -> None:
+    """Delete all stored PDF passwords from the OS keychain."""
+    try:
+        keyring.delete_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY)
+        logger.info("Deleted PDF passwords from OS keychain.")
+    except Exception:
+        pass
+
+
 def delete_imap_credentials() -> None:
     """Delete IMAP credentials from the OS keychain."""
     for key in (IMAP_PROVIDER_KEY, IMAP_USER_KEY, IMAP_PASSWORD_KEY, IMAP_SERVER_KEY, IMAP_PORT_KEY):
@@ -189,3 +239,52 @@ def get_google_credentials() -> Tuple[Optional[str], Optional[str], Optional[str
             logger.warning(f"Error parsing credentials file {cred_file}: {e}")
 
     return None, None, None
+
+
+def get_pdf_passwords() -> List[str]:
+    """Retrieve the list of stored PDF decryption passwords from the OS keychain."""
+    try:
+        raw = keyring.get_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY)
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return [str(p) for p in data if isinstance(p, str) and p]
+    except Exception as e:
+        logger.warning(f"Failed to read PDF passwords from keychain: {e}")
+    return []
+
+
+def add_pdf_password(password: str) -> int:
+    """Add a PDF password to the OS keychain list (deduplicated). Never logs the password."""
+    pwd = password.strip()
+    if not pwd:
+        return len(get_pdf_passwords())
+    passwords = get_pdf_passwords()
+    if pwd not in passwords:
+        passwords.append(pwd)
+        keyring.set_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY, json.dumps(passwords))
+        logger.info("Stored PDF password in OS keychain.")
+    return len(passwords)
+
+
+def delete_pdf_password(password: Optional[str] = None) -> int:
+    """Remove a specific PDF password or clear all stored PDF passwords from the OS keychain."""
+    if password is None:
+        delete_pdf_passwords()
+        return 0
+    passwords = [p for p in get_pdf_passwords() if p != password]
+    if not passwords:
+        delete_pdf_passwords()
+        return 0
+    keyring.set_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY, json.dumps(passwords))
+    return len(passwords)
+
+
+def delete_pdf_passwords() -> None:
+    """Delete all stored PDF passwords from the OS keychain."""
+    try:
+        keyring.delete_password(settings.KEYRING_SERVICE_NAME, PDF_PASSWORDS_KEY)
+        logger.info("Deleted PDF passwords from OS keychain.")
+    except Exception:
+        pass

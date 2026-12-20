@@ -11,6 +11,7 @@ from app.api.routes_sync import router as sync_router
 from app.api.routes_parse import router as parse_router
 from app.api.routes_intelligence import router as intelligence_router
 from app.api.routes_security import router as security_router
+from app.api.routes_finance import router as finance_router
 from app.auth.oauth import set_main_loop
 from app.config import settings
 from app.db.schema import init_db
@@ -86,6 +87,7 @@ app.include_router(sync_router)
 app.include_router(parse_router)
 app.include_router(intelligence_router)
 app.include_router(security_router)
+app.include_router(finance_router)
 
 
 @app.get("/api/health")

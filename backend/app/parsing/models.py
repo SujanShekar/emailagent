@@ -25,6 +25,7 @@ class EmailContext:
     has_image_attachment: bool = False
     image_text_extracted: bool = False
     requires_ocr: bool = False
+    has_password_protected_pdf: bool = False
     _soup: Optional[BeautifulSoup] = None
 
     @property

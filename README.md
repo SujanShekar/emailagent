@@ -117,3 +117,26 @@ Visit **[http://localhost:5173](http://localhost:5173)** in your browser. (All `
 5. Select application type: **Desktop app**.
 6. Download the credentials JSON and place it as `credentials.json` in `backend/` or the project root. Alternatively, you can paste the **Client ID** and **Client Secret** into the dashboard UI to store them directly into the OS keychain.
 7. Click **"Connect to Gmail"** in the dashboard.
+
+---
+
+## Bank Balances, Mutual Funds & Password-Protected PDFs
+
+### Database Tables (SQLCipher)
+- `bank_balances`: Stores multi-bank account snapshots (`opening_balance`, `total_debits`, `total_credits`, `closing_balance`, `calculated_closing_balance`, `is_reconciled`, `as_of_date`, `source_file`) with a `UNIQUE (bank_name, account_number, as_of_date, source_message_id)` constraint.
+- `mf_holdings`: Stores mutual fund valuations (`fund_name`, `amc_name`, `folio_number`, `category`, `units`, `nav`, `invested_value`, `current_value`, `as_of_date`, `source_file`) with a `UNIQUE (fund_name, folio_number, as_of_date, source_message_id)` constraint.
+
+### Finance & PDF Password Endpoints
+All `/api/*` endpoints require the `X-Requested-With: EmailAgent` header (attached automatically by `apiFetch` in the frontend):
+- `GET /api/finance/balances`: Latest snapshot per `(bank_name, account_number)` with masked account numbers (last 4 digits), per-bank totals, grand total, `all_reconciled`, and `unreconciled_accounts`.
+- `GET /api/finance/balances/history?account=...`: Historical balance snapshots for an account.
+- `GET /api/finance/mutual-funds`: Latest holding per `(fund_name, folio_number)` with `liquid_value`, `other_value`, `total_value`, and `by_category`.
+- `POST /api/auth/pdf-passwords`: Stores a PDF decryption password in the OS keychain (never logged or returned) and resets `PASSWORD_PROTECTED` candidates to `PENDING` for reprocessing.
+- `DELETE /api/auth/pdf-passwords`: Removes a specific PDF password (`?password=...`) or clears all stored PDF passwords.
+
+### Local Document Validation Script
+Validate `.eml`, `.pdf`, `.xlsx`, and `.csv` statements locally in memory without touching the database:
+```bash
+python scripts/test_finance_docs.py backend/tests/fixtures/finance
+```
+Real sample files can be placed in `backend/tests/fixtures/real/` (gitignored).

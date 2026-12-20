@@ -14,6 +14,7 @@ class ParseStatsResponse(BaseModel):
     completed_count: int
     total_candidates: int
     transactions_count: int
+    password_protected_count: int = 0
 
 
 class CategoryUpdateRequest(BaseModel):
@@ -27,11 +28,13 @@ async def get_parse_stats():
         pending = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('PENDING', 'pending', 'ERROR', 'error');").fetchone()[0]
         completed = conn.execute("SELECT count(*) FROM candidate_emails WHERE status IN ('COMPLETED', 'completed', 'processed', 'ignored');").fetchone()[0]
         tx_count = conn.execute("SELECT count(*) FROM transactions;").fetchone()[0]
+        pwd_count = conn.execute("SELECT count(*) FROM candidate_emails WHERE status = 'PASSWORD_PROTECTED';").fetchone()[0]
     return ParseStatsResponse(
         pending_count=pending,
         completed_count=completed,
         total_candidates=total,
         transactions_count=tx_count,
+        password_protected_count=pwd_count,
     )
 
 

@@ -174,14 +174,23 @@ Below is the deep comparative analysis of each core subsystem across the codebas
   [`backend/app/api/routes_security.py`](file:///home/v1b0dh/projects/emailagent/emailagent/backend/app/api/routes_security.py) deleted only the primary `.db` file and tokens.
 * **The Problem:**
   Under SQLite WAL mode, uncheckpointed data persists in `-wal` and `-shm` files. Furthermore, the database encryption key was left in the OS Keychain, and the trained ML model cache (`data/ml/classifier.joblib`) was not removed.
-* **Updated Solution:**
+  * **Updated Solution:**
   Expanded `/api/security/wipe` to:
-  1. Revoke tokens with Google and remove refresh token, client secrets, and user email from OS Keychain.
+  1. Revoke tokens with Google and remove refresh token, client secrets, IMAP credentials, PDF decryption passwords, and user email from OS Keychain.
   2. Invoke `delete_db_key()` to purge the 256-bit database encryption key from Keychain.
-  3. Delete `.db`, `-wal`, and `-shm` database files.
+  3. Delete `.db`, `-wal`, and `-shm` database files (wiping `transactions`, `bank_balances`, `mf_holdings`, and all other tables).
   4. Purge the `data/ml` cache directory.
 * **Current State:**
   **Total Cryptographic Wipe.** Zero residual plaintext, models, journal files, or encryption keys remain on the machine.
+
+---
+
+### Component 10: In-Memory Financial Statement & Password-Protected PDF Handling
+
+* **Endpoints & Storage:**
+  - `bank_balances` and `mf_holdings` live inside the encrypted SQLCipher database with `UNIQUE` constraints to prevent duplicate rows on reprocessing.
+  - `GET /api/finance/balances`, `GET /api/finance/balances/history`, and `GET /api/finance/mutual-funds` mask bank account numbers to the last 4 digits by default and require `X-Requested-With: EmailAgent`.
+  - PDF attachments are parsed strictly in memory (`pypdf` + `pdfplumber` with `MAX_PDF_SIZE` and `MAX_PDF_PAGES` caps). Password-protected PDFs are flagged as `PASSWORD_PROTECTED` (distinct from `REQUIRES_OCR`) and tried against passwords stored in the OS keychain via `POST/DELETE /api/auth/pdf-passwords` (passwords are never logged or returned by any endpoint).
 
 ---
 

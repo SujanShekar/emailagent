@@ -4,10 +4,12 @@ from email.utils import parseaddr
 import email
 import io
 import logging
-from typing import List, Optional, Union
+import re
+from typing import List, Optional, Tuple, Union
 from bs4 import BeautifulSoup
 from dateutil import parser as date_parser
 
+from app.auth.keychain import get_pdf_passwords
 from app.parsing.image_parser import IMAGE_EXTENSIONS, extract_image_text_in_memory
 from app.parsing.models import EmailContext
 from app.parsing.spreadsheet_parser import extract_spreadsheet_in_memory
@@ -35,39 +37,145 @@ def parse_email_date(date_str: Optional[str]) -> Optional[str]:
         return None
 
 
-def extract_pdf_text_in_memory(pdf_bytes: bytes, max_pages: int = MAX_PDF_PAGES) -> str:
+def _extract_space_tables_from_text(text: str) -> List[List[List[str]]]:
     """
-    Extract text from PDF raw bytes strictly in memory using pypdf.
-    Returns extracted text string, or empty string if encrypted/scanned/unparseable.
-    Never writes unencrypted files to disk.
+    Fallback table reconstructor for unruled PDFs: splits lines on runs of 2+ spaces
+    and groups consecutive multi-column lines into tables.
+    """
+    if not text:
+        return []
+    tables: List[List[List[str]]] = []
+    current_table: List[List[str]] = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if len(current_table) >= 2:
+                tables.append(current_table)
+            current_table = []
+            continue
+        cols = [c.strip() for c in re.split(r"\s{2,}", line) if c.strip()]
+        if len(cols) >= 2:
+            current_table.append(cols)
+        else:
+            if len(current_table) >= 2:
+                tables.append(current_table)
+            current_table = []
+
+    if len(current_table) >= 2:
+        tables.append(current_table)
+    return tables
+
+
+def extract_pdf_details_in_memory(
+    pdf_bytes: bytes,
+    max_pages: int = MAX_PDF_PAGES,
+    passwords: Optional[List[str]] = None,
+) -> Tuple[str, str, List[List[List[str]]]]:
+    """
+    Extract text and tables from PDF raw bytes strictly in memory.
+    Returns (text, status, tables) where status is one of:
+      - 'ok': text or tables extracted
+      - 'password_protected': encrypted PDF could not be unlocked
+      - 'scanned': no selectable text layer (requires OCR) or oversized/invalid
+    Never writes unencrypted files to disk and never logs passwords.
     """
     if not pdf_bytes or len(pdf_bytes) > MAX_PDF_SIZE:
-        return ""
+        return "", "scanned", []
+
+    used_password: Optional[str] = None
+    extracted_pages: List[str] = []
+
     try:
         from pypdf import PdfReader
+
         with io.BytesIO(pdf_bytes) as stream:
             reader = PdfReader(stream)
             if reader.is_encrypted:
-                try:
-                    # Attempt decrypt with empty password (common for readable receipts)
-                    reader.decrypt("")
-                except Exception:
+                candidates = [""] + (passwords if passwords is not None else get_pdf_passwords())
+                decrypted = False
+                for pwd in candidates:
+                    try:
+                        if reader.decrypt(pwd):
+                            decrypted = True
+                            used_password = pwd
+                            break
+                    except Exception:
+                        continue
+                if not decrypted:
                     logger.info("PDF attachment is password protected.")
-                    return ""
-            extracted_pages = []
+                    return "", "password_protected", []
+
             page_count = min(len(reader.pages), max_pages)
             for idx in range(page_count):
                 try:
-                    p = reader.pages[idx]
-                    txt = p.extract_text()
+                    txt = reader.pages[idx].extract_text()
                     if txt and txt.strip():
                         extracted_pages.append(txt.strip())
                 except Exception as pe:
                     logger.debug(f"Error reading PDF page {idx}: {pe}")
-            return "\n".join(extracted_pages).strip()
     except Exception as e:
         logger.warning(f"Failed to extract in-memory PDF attachment: {e}")
-        return ""
+        return "", "scanned", []
+
+    pdf_text = "\n".join(extracted_pages).strip()
+    extracted_tables: List[List[List[str]]] = []
+    plumber_layout_pages: List[str] = []
+
+    try:
+        import pdfplumber
+
+        with io.BytesIO(pdf_bytes) as stream:
+            with pdfplumber.open(stream, password=used_password or "") as pdf:
+                page_count = min(len(pdf.pages), max_pages)
+                for idx in range(page_count):
+                    page = pdf.pages[idx]
+                    try:
+                        for raw_table in page.extract_tables() or []:
+                            cleaned_rows = [
+                                [str(cell or "").strip() for cell in row]
+                                for row in raw_table
+                                if row and any(str(c or "").strip() for c in row)
+                            ]
+                            if cleaned_rows:
+                                extracted_tables.append(cleaned_rows)
+                    except Exception as te:
+                        logger.debug(f"Error extracting PDF tables on page {idx}: {te}")
+                    try:
+                        layout_txt = page.extract_text(layout=True) or page.extract_text()
+                        if layout_txt and layout_txt.strip():
+                            plumber_layout_pages.append(layout_txt)
+                    except Exception:
+                        pass
+    except Exception as e:
+        logger.debug(f"pdfplumber extraction fallback skipped: {e}")
+
+    plumber_text = "\n".join(plumber_layout_pages).strip()
+    if not pdf_text and plumber_text:
+        pdf_text = plumber_text
+
+    if not extracted_tables:
+        if pdf_text:
+            extracted_tables = _extract_space_tables_from_text(pdf_text)
+        if not extracted_tables and plumber_text:
+            extracted_tables = _extract_space_tables_from_text(plumber_text)
+
+    if pdf_text or extracted_tables:
+        return pdf_text, "ok", extracted_tables
+    return "", "scanned", []
+
+
+def extract_pdf_text_in_memory(
+    pdf_bytes: bytes,
+    max_pages: int = MAX_PDF_PAGES,
+    passwords: Optional[List[str]] = None,
+) -> str:
+    """
+    Extract text from PDF raw bytes strictly in memory.
+    Returns extracted text string, or empty string if encrypted/scanned/unparseable.
+    """
+    text, _, _ = extract_pdf_details_in_memory(pdf_bytes, max_pages=max_pages, passwords=passwords)
+    return text
 
 
 def _get_part_bytes(part) -> Optional[bytes]:
@@ -136,9 +244,10 @@ def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") ->
     has_image_attachment = False
     image_text_extracted = False
     requires_ocr = False
+    has_password_protected_pdf = False
 
     def process_part(part):
-        nonlocal has_pdf_attachment, pdf_text_extracted, has_spreadsheet_attachment, spreadsheet_extracted, has_image_attachment, image_text_extracted, requires_ocr
+        nonlocal has_pdf_attachment, pdf_text_extracted, has_spreadsheet_attachment, spreadsheet_extracted, has_image_attachment, image_text_extracted, requires_ocr, has_password_protected_pdf
         content_type = part.get_content_type().lower()
         content_disposition = str(part.get("Content-Disposition", "")).lower()
         filename = part.get_filename() or ""
@@ -163,11 +272,16 @@ def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") ->
                 has_pdf_attachment = True
                 raw_payload = _get_part_bytes(part)
                 if raw_payload:
-                    pdf_text = extract_pdf_text_in_memory(raw_payload)
-                    if pdf_text.strip():
+                    pdf_text, pdf_status, pdf_tables = extract_pdf_details_in_memory(raw_payload)
+                    if pdf_status == "ok":
                         pdf_text_extracted = True
+                        if pdf_tables:
+                            extracted_tables.extend(pdf_tables)
                         clean_fname = filename or "attachment.pdf"
                         text_parts.append(f"\n--- ATTACHED PDF ({clean_fname}) ---\n" + pdf_text[:MAX_BODY_SIZE])
+                    elif pdf_status == "password_protected":
+                        has_password_protected_pdf = True
+                        text_parts.append(f"\n[Attached PDF: {filename or 'document.pdf'} - Password protected]")
                     else:
                         requires_ocr = True
                         text_parts.append(f"\n[Attached PDF: {filename or 'invoice.pdf'} - Scanned image / No text layer]")
@@ -255,4 +369,5 @@ def normalize_raw_email(raw_content: Union[bytes, str], message_id: str = "") ->
         has_image_attachment=has_image_attachment,
         image_text_extracted=image_text_extracted,
         requires_ocr=requires_ocr,
+        has_password_protected_pdf=has_password_protected_pdf,
     )

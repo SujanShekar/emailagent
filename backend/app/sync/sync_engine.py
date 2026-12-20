@@ -15,7 +15,10 @@ logger = logging.getLogger(__name__)
 # Query pre-filter per Section 4 Stage A with noise exclusions
 DEFAULT_PAYMENT_CANDIDATE_QUERY = (
     '(category:purchases OR subject:(receipt OR invoice OR "payment" OR debited OR credited OR '
-    '"transaction alert" OR "order confirmation" OR subscription OR bill)) '
+    '"transaction alert" OR "order confirmation" OR subscription OR bill OR '
+    'balance OR "closing balance" OR "bank balance" OR statement OR '
+    '"mutual fund" OR valuation OR portfolio OR liquid) '
+    'OR (has:attachment (filename:pdf OR filename:xls OR filename:xlsx OR filename:csv))) '
     '-category:promotions -subject:"password reset" -subject:"security alert" -subject:"verify your email"'
 )
 

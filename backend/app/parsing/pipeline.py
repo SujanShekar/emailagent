@@ -141,17 +141,99 @@ def save_transaction_to_db(conn: sqlcipher3.Connection, tx: ParsedTransaction) -
         ),
     )
 
-    logger.info(f"Saved transaction {tx_id}: {tx.merchant_name} {tx.currency} {tx.amount} (parser: {tx.parser_name})")
+    logger.info(f"Saved transaction {tx_id}: {tx.merchant_name} (parser: {tx.parser_name})")
     return tx_id
+
+
+def save_bank_balance_to_db(conn: sqlcipher3.Connection, bal: BankAccountBalance) -> Optional[str]:
+    """
+    Save an extracted bank balance snapshot to the database if not a duplicate.
+    Returns balance row ID if inserted, None if duplicate.
+    """
+    bal_id = str(uuid.uuid4())
+    is_rec_int: Optional[int] = None
+    if bal.is_reconciled is True:
+        is_rec_int = 1
+    elif bal.is_reconciled is False:
+        is_rec_int = 0
+
+    cursor = conn.execute(
+        """
+        INSERT OR IGNORE INTO bank_balances (
+            id, bank_name, account_number, account_type,
+            opening_balance, total_debits, total_credits,
+            closing_balance, calculated_closing_balance, is_reconciled,
+            currency, as_of_date, source_message_id, source_file
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        (
+            bal_id,
+            bal.bank_name.strip() or "Unknown Bank",
+            bal.account_number.strip() or "N/A",
+            bal.account_type,
+            bal.opening_balance,
+            bal.total_debits,
+            bal.total_credits,
+            bal.closing_balance,
+            bal.calculated_closing_balance,
+            is_rec_int,
+            bal.currency or "INR",
+            bal.as_of_date or "",
+            bal.source_message_id or "",
+            bal.source_file,
+        ),
+    )
+    if cursor.rowcount == 0:
+        return None
+
+    logger.info(f"Saved bank balance {bal_id} for {bal.bank_name}")
+    return bal_id
+
+
+def save_mf_holding_to_db(conn: sqlcipher3.Connection, holding: MutualFundHolding) -> Optional[str]:
+    """
+    Save an extracted mutual fund holding snapshot to the database if not a duplicate.
+    Returns holding row ID if inserted, None if duplicate.
+    """
+    holding_id = str(uuid.uuid4())
+    cursor = conn.execute(
+        """
+        INSERT OR IGNORE INTO mf_holdings (
+            id, fund_name, amc_name, folio_number, category,
+            units, nav, invested_value, current_value,
+            currency, as_of_date, source_message_id, source_file
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        (
+            holding_id,
+            holding.fund_name.strip() or "Unknown Fund",
+            holding.amc_name,
+            (holding.folio_number or "").strip(),
+            holding.category or "Other",
+            holding.units,
+            holding.nav,
+            holding.invested_value,
+            holding.current_value,
+            holding.currency or "INR",
+            holding.as_of_date or "",
+            holding.source_message_id or "",
+            holding.source_file,
+        ),
+    )
+    if cursor.rowcount == 0:
+        return None
+
+    logger.info(f"Saved mutual fund holding {holding_id} ({holding.category})")
+    return holding_id
 
 
 async def process_queued_candidate_emails(batch_size: int = 50) -> Dict[str, int]:
     """
     Fetch raw messages for pending/error candidate emails, run through the parsing pipeline in memory,
-    save extracted transactions, and update candidate_emails status to 'COMPLETED'.
+    save extracted bank balances, mutual fund holdings, or transactions, and update candidate_emails status.
     """
     client = GmailClient()
-    stats = {"processed": 0, "extracted": 0, "ignored": 0}
+    stats = {"processed": 0, "extracted": 0, "ignored": 0, "bank_balances": 0, "mf_holdings": 0}
 
     # Prepare IMAP client if candidate emails were discovered via IMAP
     prov, imap_user, imap_pwd, imap_srv, imap_port, _ = get_imap_credentials()
@@ -213,17 +295,41 @@ async def process_queued_candidate_emails(batch_size: int = 50) -> Dict[str, int
                 stats["ignored"] += 1
                 continue
 
-            # Parse strictly in memory (including digital PDF attachments)
+            # Parse strictly in memory (including digital PDF/Excel/CSV attachments)
             ctx = normalize_raw_email(raw_bytes, message_id=msg_id)
             del raw_bytes
-            tx = parse_email_message(ctx, message_id=msg_id)
+
+            bank_balances = bank_balance_extractor.parse(ctx)
+            mf_holdings = mutual_fund_extractor.parse(ctx)
+            tx: Optional[ParsedTransaction] = None
+            if not bank_balances and not mf_holdings:
+                tx = parse_email_message(ctx, message_id=msg_id)
 
             with get_db() as conn:
-                if tx:
+                if bank_balances or mf_holdings:
+                    saved_banks = sum(1 for bal in bank_balances if save_bank_balance_to_db(conn, bal) is not None)
+                    saved_mfs = sum(1 for h in mf_holdings if save_mf_holding_to_db(conn, h) is not None)
+                    stats["bank_balances"] += saved_banks
+                    stats["mf_holdings"] += saved_mfs
+                    stats["extracted"] += 1
+                    status = "COMPLETED"
+                    parts = []
+                    if bank_balances:
+                        n_b = len(bank_balances)
+                        parts.append(f"{n_b} bank account{'s' if n_b != 1 else ''}")
+                    if mf_holdings:
+                        n_m = len(mf_holdings)
+                        parts.append(f"{n_m} fund holding{'s' if n_m != 1 else ''}")
+                    snippet = ", ".join(parts)
+                elif tx:
                     save_transaction_to_db(conn, tx)
                     stats["extracted"] += 1
                     status = "COMPLETED"
                     snippet = f"{tx.merchant_name} {tx.currency} {tx.amount:.2f}"
+                elif ctx.has_password_protected_pdf:
+                    stats["ignored"] += 1
+                    status = "PASSWORD_PROTECTED"
+                    snippet = f"Attachment {', '.join(ctx.attachment_names[:2]) or 'PDF'} is password protected. Add PDF password to unlock."
                 elif ctx.requires_ocr:
                     stats["ignored"] += 1
                     status = "REQUIRES_OCR"
@@ -242,6 +348,8 @@ async def process_queued_candidate_emails(batch_size: int = 50) -> Dict[str, int
 
                 # Increment processed_count in sync_state
                 conn.execute("UPDATE sync_state SET processed_count = processed_count + 1 WHERE id = 1;")
+
+            del ctx
 
         except Exception as e:
             logger.warning(f"Error processing candidate email {msg_id}: {e}")
